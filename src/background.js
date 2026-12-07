@@ -1,28 +1,40 @@
 // Background image / video behind the 3D view. The file is kept in IndexedDB
 // (photos and videos are too big for localStorage) so it survives reloads.
 
-const DB = 'mcvt', STORE = 'files', KEY = 'background';
+import { idbGet, idbSet, idbDelete } from './idb.js';
 
-function db() {
-  return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB, 1);
-    req.onupgradeneeded = () => req.result.createObjectStore(STORE);
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-  });
+const KEY = 'background';
+
+/**
+ * Only web links, data: images and our own blob: URLs may be used as a background
+ * (a hand-edited settings file could contain anything). Returns '' for the rest.
+ */
+export function safeBackgroundUrl(url) {
+  if (typeof url !== 'string') return '';
+  const u = url.trim();
+  return /^(https?:\/\/|blob:|data:(image|video)\/)/i.test(u) ? u : '';
 }
-async function tx(mode, fn) {
-  const d = await db();
-  return new Promise((resolve, reject) => {
-    const t = d.transaction(STORE, mode);
-    const req = fn(t.objectStore(STORE));
-    t.oncomplete = () => { resolve(req?.result); d.close(); };
-    t.onerror = () => { reject(t.error); d.close(); };
-  });
+
+/** A URL as a CSS url("…") value: quotes, backslashes and line breaks escaped. */
+export function cssUrl(url) {
+  return `url("${url.replace(/["\\\n\r\f]/g, (c) => encodeURIComponent(c))}")`;
 }
-export const loadBackgroundFile = () => tx('readonly', (s) => s.get(KEY)).catch(() => null);
-export const saveBackgroundFile = (blob) => tx('readwrite', (s) => s.put(blob, KEY));
-export const clearBackgroundFile = () => tx('readwrite', (s) => s.delete(KEY));
+export const loadBackgroundFile = () => idbGet(KEY);
+export const saveBackgroundFile = (blob) => idbSet(KEY, blob);
+export const clearBackgroundFile = () => idbDelete(KEY);
+
+const EXT_TYPES = {
+  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', avif: 'image/avif',
+  mp4: 'video/mp4', m4v: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime', mkv: 'video/x-matroska',
+};
+/**
+ * Media type from a file name's extension, '' when unknown.
+ * @param {string} [name]
+ */
+export function typeFromName(name) {
+  const ext = /\.([a-z0-9]+)$/i.exec(String(name ?? ''))?.[1]?.toLowerCase();
+  return (ext && EXT_TYPES[ext]) || '';
+}
 
 /** Owns the #bg element: shows an image or a looping video with fit/blur/dim. */
 export class Background {
@@ -33,13 +45,25 @@ export class Background {
     this.video = document.createElement('video');
     Object.assign(this.video, { muted: true, loop: true, playsInline: true, autoplay: true });
     this.el.append(this.img, this.video);
-    this.url = null;        // object URL of the stored file
+    /** @type {string|null} object URL of the stored file */
+    this.url = null;
     this.isVideo = false;
+    /** @type {Blob|null} */
     this.blob = null;
+    /** @type {null | ((message: string) => void)} called when the image/video can't be shown */
+    this.onError = null;
+    this.video.addEventListener('error', () => {
+      if (this.video.style.display !== 'none' && this.video.getAttribute('src')) this.onError?.('This video can\'t be played by the browser (try an MP4/H.264 or WebM file)');
+    });
   }
 
   /** Use a File/Blob (stored for next time unless store = false). */
   async setFile(blob, store = true) {
+    // Some systems give certain files no type at all (e.g. .mov/.mkv on Windows): guess it from the name.
+    if (!blob.type) {
+      const guessed = typeFromName(/** @type {any} */ (blob).name);
+      if (guessed) blob = new Blob([blob], { type: guessed });
+    }
     if (!/^(image|video)\//.test(blob.type)) throw new Error('That file is not an image or video');
     if (store) await saveBackgroundFile(blob);
     this.blob = blob;
@@ -61,8 +85,9 @@ export class Background {
     const on = sc.background === 'image';
     this.el.style.display = on ? 'block' : 'none';
     if (!on) { this.video.pause(); return; }
-    const src = this.url || sc.bgUrl;
-    const video = this.url ? this.isVideo : /\.(mp4|webm|mov|m4v)(\?|$)/i.test(sc.bgUrl);
+    const link = safeBackgroundUrl(sc.bgUrl);
+    const src = this.url || link;
+    const video = this.url ? this.isVideo : /\.(mp4|webm|mov|m4v)(\?|#|$)/i.test(link) || /^data:video\//i.test(link);
     const fit = sc.bgFit;
     const filter = `blur(${sc.bgBlur}px) brightness(${1 - sc.bgDim})`;
     // Blur pulls in the transparent edge, so overscan slightly when blurred.
@@ -71,7 +96,7 @@ export class Background {
     this.img.style.display = video ? 'none' : 'block';
     this.video.style.display = video ? 'block' : 'none';
     if (video) {
-      if (this.video.src !== src) this.video.src = src;
+      if (this.video.getAttribute('src') !== src) this.video.setAttribute('src', src);
       this.video.play().catch(() => {});
       Object.assign(this.video.style, {
         objectFit: { cover: 'cover', contain: 'contain', stretch: 'fill', center: 'none', tile: 'cover' }[fit],
@@ -80,7 +105,7 @@ export class Background {
     } else {
       this.video.pause();
       Object.assign(this.img.style, {
-        backgroundImage: src ? `url("${src.replace(/"/g, '%22')}")` : 'none',
+        backgroundImage: src ? cssUrl(src) : 'none',
         backgroundSize: { cover: 'cover', contain: 'contain', stretch: '100% 100%', center: 'auto', tile: 'auto' }[fit],
         backgroundRepeat: fit === 'tile' ? 'repeat' : 'no-repeat',
         backgroundPosition: 'center',

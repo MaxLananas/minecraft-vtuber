@@ -7,7 +7,9 @@
 // The webcam API only works on https:// or http://localhost, so the page has to be
 // served, not opened as a file.
 //
-// Environment: PORT (default 8417), HOST (default 127.0.0.1: only this PC can connect).
+// Environment: PORT (default 8417), HOST (default 127.0.0.1: only this PC can connect),
+// ALLOWED_HOSTS (extra host names allowed in the Host header, comma separated, e.g. a
+// name you gave this PC on your network).
 'use strict';
 const http = require('http');
 const fs = require('fs');
@@ -22,7 +24,13 @@ const TYPES = {
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json',
   '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.ico': 'image/x-icon',
   '.svg': 'image/svg+xml',
+  '.txt': 'text/plain; charset=utf-8',
   '.wasm': 'application/wasm',
   '.task': 'application/octet-stream',
   '.tflite': 'application/octet-stream',
@@ -30,6 +38,16 @@ const TYPES = {
 };
 const MAX_BACKGROUND = 200e6;
 const MAX_STATE = 30e6;
+const MAX_CLIENTS = 64;           // a local app never needs more; stops runaway reconnect loops
+const HELLO_TIMEOUT = 10000;      // sockets that never say who they are get dropped
+const SKIN_RE = /^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/;
+// Sent with every response. The camera/mic are only for this app's own pages.
+const SECURITY_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'no-referrer',
+  'Permissions-Policy': 'camera=(self), microphone=(self), geolocation=()',
+  'Cross-Origin-Resource-Policy': 'same-origin',
+};
 
 /**
  * What the browser may load. Everything else (server.js, package.json, data/, .git,
@@ -55,7 +73,43 @@ function parsePath(rawUrl) {
 
 function isPublic(urlPath) { return PUBLIC.some((re) => re.test(urlPath)); }
 
-function createApp({ root = __dirname, dataDir = path.join(root, 'data'), port = 8417, log = console } = {}) {
+/** Host name of a Host header ("localhost:8417" -> "localhost", "[::1]:80" -> "[::1]"). */
+function hostName(host) {
+  if (typeof host !== 'string' || !host) return '';
+  try { return new URL(`http://${host}`).hostname.toLowerCase(); } catch { return ''; }
+}
+const isIp = (h) => /^\d{1,3}(\.\d{1,3}){3}$/.test(h) || /^\[[0-9a-f:.]+\]$/i.test(h);
+const LOCAL_NAMES = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+/**
+ * DNS-rebinding guard: a web page can point its own domain name at 127.0.0.1 and then
+ * talk to this server as if it were same-origin. Such requests carry that domain in the
+ * Host header, so only localhost, plain IP addresses (LAN use) and names listed in
+ * ALLOWED_HOSTS are answered.
+ */
+function allowedHost(host, extra = []) {
+  const h = hostName(host);
+  if (!h) return false;
+  return LOCAL_NAMES.has(h) || isIp(h) || h.endsWith('.localhost') || extra.includes(h);
+}
+
+/**
+ * Parse a Range header for a file of `size` bytes: { start, end } (inclusive),
+ * null when absent/unsupported (send the whole file), or 'invalid' (416).
+ */
+function parseRange(header, size) {
+  if (typeof header !== 'string' || !header.startsWith('bytes=') || header.includes(',')) return null;
+  const m = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
+  if (!m || (m[1] === '' && m[2] === '')) return null;
+  let start, end;
+  if (m[1] === '') { const n = Number(m[2]); if (n === 0) return 'invalid'; start = Math.max(0, size - n); end = size - 1; }
+  else { start = Number(m[1]); end = m[2] === '' ? size - 1 : Math.min(Number(m[2]), size - 1); }
+  if (!(start <= end) || start >= size) return 'invalid';
+  return { start, end };
+}
+
+function createApp({ root = __dirname, dataDir = path.join(root, 'data'), port = 8417, log = console, allowedHosts = [], helloTimeout = HELLO_TIMEOUT } = {}) {
+  const extraHosts = allowedHosts.map((h) => String(h).trim().toLowerCase()).filter(Boolean);
   const STATE_FILE = path.join(dataDir, 'state.json');
   const BG_FILE = path.join(dataDir, 'background.bin');
   const BG_META = path.join(dataDir, 'background.json');
@@ -65,19 +119,50 @@ function createApp({ root = __dirname, dataDir = path.join(root, 'data'), port =
 
   const tmpName = (file) => `${file}.${crypto.randomBytes(6).toString('hex')}.tmp`;
 
+  /** Small in-memory response. HEAD gets the same headers (with the real length) and no body. */
   function send(res, code, body = '', type = 'text/plain; charset=utf-8') {
     if (res.headersSent) { res.destroy(); return; }
-    res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
-    res.end(body);
+    const noBody = code === 204 || code === 304;
+    const buf = noBody ? Buffer.alloc(0) : Buffer.from(body);
+    /** @type {Record<string, string | number>} */
+    const headers = { ...SECURITY_HEADERS, 'Cache-Control': 'no-store' };
+    if (!noBody) { headers['Content-Type'] = type; headers['Content-Length'] = buf.length; }
+    res.writeHead(code, headers);
+    res.end(res.req?.method === 'HEAD' ? undefined : buf);
   }
 
+  /**
+   * Static file with revalidation (ETag / Last-Modified -> 304) and byte ranges
+   * (browsers seek and loop background videos with Range requests).
+   */
   function serveFile(req, res, file, type, cache = 'no-cache') {
     fs.stat(file, (err, stat) => {
       if (err || !stat.isFile()) return send(res, 404, 'Not found');
-      res.writeHead(200, { 'Content-Type': type, 'Content-Length': stat.size, 'Cache-Control': cache, 'X-Content-Type-Options': 'nosniff' });
+      const etag = `W/"${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}"`;
+      const headers = {
+        ...SECURITY_HEADERS, 'Content-Type': type, 'Cache-Control': cache,
+        ETag: etag, 'Last-Modified': stat.mtime.toUTCString(), 'Accept-Ranges': 'bytes',
+      };
+      const inm = req.headers['if-none-match'];
+      const ims = Date.parse(req.headers['if-modified-since'] || '');
+      if (inm ? inm.split(',').some((t) => t.trim() === etag) : ims >= Math.floor(stat.mtimeMs / 1000) * 1000) {
+        res.writeHead(304, headers);
+        return res.end();
+      }
+      let range = parseRange(req.headers.range, stat.size);
+      // If-Range: only honour the range when the file is still the same one.
+      if (range && req.headers['if-range'] && req.headers['if-range'] !== etag) range = null;
+      if (range === 'invalid') {
+        res.writeHead(416, { ...SECURITY_HEADERS, 'Content-Range': `bytes */${stat.size}`, 'Cache-Control': 'no-store' });
+        return res.end();
+      }
+      if (range) {
+        res.writeHead(206, { ...headers, 'Content-Length': range.end - range.start + 1, 'Content-Range': `bytes ${range.start}-${range.end}/${stat.size}` });
+      } else res.writeHead(200, { ...headers, 'Content-Length': stat.size });
       if (req.method === 'HEAD') return res.end();
-      const stream = fs.createReadStream(file);
+      const stream = fs.createReadStream(file, range ? { start: range.start, end: range.end } : undefined);
       stream.on('error', () => res.destroy());
+      res.on('close', () => stream.destroy());   // client went away: stop reading
       stream.pipe(res);
     });
   }
@@ -85,19 +170,27 @@ function createApp({ root = __dirname, dataDir = path.join(root, 'data'), port =
   // The shared state lives in memory and on disk. The control page only sends the skin
   // when it changes (a skin is ~10-100 kB; settings change on every slider move).
   let state = null;
-  try { state = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')); } catch { state = null; }
+  try { state = cleanState(JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'))); } catch { state = null; }
+  if (fs.existsSync(STATE_FILE) && !state) log.warn?.('data/state.json was unreadable or invalid; starting with no shared settings.');
 
   // ---- Saving state: atomic (temp file + rename), one write at a time, latest wins.
-  let stateWriting = false, statePending = null;
+  let stateWriting = false, statePending = null, lastSaved = null;
+  /** @type {(() => void)[]} */
+  let idleWaiters = [];
+  const stateIdle = () => (stateWriting ? new Promise((r) => { idleWaiters.push(r); }) : Promise.resolve());
   function saveState(json) {
+    if (json === lastSaved && !stateWriting) return;   // nothing changed: no disk write
+
     if (stateWriting) { statePending = json; return; }
     stateWriting = true;
     const tmp = tmpName(STATE_FILE);
     fs.writeFile(tmp, json, (err) => {
       const done = (e) => {
         if (e) { log.warn?.(`Could not save settings: ${e.message}`); fs.rm(tmp, { force: true }, () => {}); }
+        else lastSaved = json;
         stateWriting = false;
-        if (statePending !== null) { const next = statePending; statePending = null; saveState(next); }
+        if (statePending !== null) { const next = statePending; statePending = null; saveState(next); return; }
+        const w = idleWaiters; idleWaiters = []; for (const r of w) r();
       };
       if (err) return done(err);
       fs.rename(tmp, STATE_FILE, done);
@@ -106,16 +199,21 @@ function createApp({ root = __dirname, dataDir = path.join(root, 'data'), port =
 
   // ---- Shared background image/video (raw bytes + content type)
   let bgVersion = 0;
+  // Its content type, read from disk once and then kept in memory (null = no background).
+  /** @type {string | null} */
+  let bgType = null;
+  try {
+    const meta = JSON.parse(fs.readFileSync(BG_META, 'utf8'));
+    bgType = typeof meta?.type === 'string' && MEDIA_TYPE_RE.test(meta.type) ? meta.type : 'application/octet-stream';
+  } catch { bgType = null; }
   function handleBackground(req, res) {
     if (req.method === 'GET' || req.method === 'HEAD') {
-      let meta;
-      try { meta = JSON.parse(fs.readFileSync(BG_META, 'utf8')); } catch { return send(res, 204); }   // no background (not an error)
-      const type = typeof meta.type === 'string' && /^(image|video)\/[\w.+-]+$/.test(meta.type) ? meta.type : 'application/octet-stream';
-      return serveFile(req, res, BG_FILE, type, 'no-store');
+      if (!bgType) return send(res, 204);   // no background (not an error)
+      return serveFile(req, res, BG_FILE, bgType, 'no-store');
     }
     if (req.method === 'PUT') {
       const type = String(req.headers['content-type'] || '').split(';')[0].trim();
-      if (!/^(image|video)\/[\w.+-]+$/.test(type)) return send(res, 415, 'Only images and videos');
+      if (!MEDIA_TYPE_RE.test(type)) return send(res, 415, 'Only images and videos');
       const declared = Number(req.headers['content-length']);
       if (declared > MAX_BACKGROUND) { send(res, 413, 'Too large'); req.resume(); return; }
       const version = ++bgVersion;
@@ -132,7 +230,8 @@ function createApp({ root = __dirname, dataDir = path.join(root, 'data'), port =
         req.resume();   // drain so the connection can answer
       };
       req.on('data', (chunk) => { size += chunk.length; if (size > MAX_BACKGROUND) fail(413, 'Too large'); });
-      req.on('aborted', () => fail(400, 'Upload interrupted'));
+      // 'aborted' is deprecated: a request closed before it completed was interrupted.
+      req.on('close', () => { if (!req.complete) fail(400, 'Upload interrupted'); });
       req.on('error', () => fail(400, 'Upload failed'));
       out.on('error', (e) => fail(500, `Could not save: ${e.message}`));
       out.on('finish', () => {
@@ -143,6 +242,7 @@ function createApp({ root = __dirname, dataDir = path.join(root, 'data'), port =
           if (err) { fs.rm(tmp, { force: true }, () => {}); return send(res, 500, `Could not save: ${err.message}`); }
           fs.writeFile(BG_META, JSON.stringify({ type, size, updated: Date.now() }), (e2) => {
             if (e2) return send(res, 500, `Could not save: ${e2.message}`);
+            bgType = type;
             broadcast({ type: 'background' });
             send(res, 204);
           });
@@ -153,6 +253,7 @@ function createApp({ root = __dirname, dataDir = path.join(root, 'data'), port =
     }
     if (req.method === 'DELETE') {
       bgVersion++;
+      bgType = null;
       fs.rm(BG_FILE, { force: true }, () => fs.rm(BG_META, { force: true }, () => {
         broadcast({ type: 'background' });
         send(res, 204);
@@ -162,26 +263,36 @@ function createApp({ root = __dirname, dataDir = path.join(root, 'data'), port =
     send(res, 405, 'Method not allowed');
   }
 
-  function allowedOrigin(origin, requirePresent = false) {
+  /**
+   * Is a request's Origin one of our own pages? localhost on our port, or exactly the
+   * host the request was sent to (the page opened from this PC's LAN address).
+   */
+  function allowedOrigin(origin, requirePresent = false, host = '') {
     if (!origin) return !requirePresent;   // OBS and same-page requests may omit it
     try {
       const u = new URL(origin);
-      return (u.hostname === 'localhost' || u.hostname === '127.0.0.1' || u.hostname === '[::1]') && Number(u.port || 80) === app.port;
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+      if (LOCAL_NAMES.has(u.hostname) && Number(u.port || (u.protocol === 'https:' ? 443 : 80)) === app.port) return true;
+      return !!host && u.host.toLowerCase() === String(host).toLowerCase() && allowedHost(host, extraHosts);
     } catch { return false; }
   }
 
   function handle(req, res) {
+    if (!allowedHost(req.headers.host, extraHosts)) return send(res, 421, 'Unknown host name. Open the app from http://localhost (or set ALLOWED_HOSTS).');
     let urlPath = parsePath(req.url);
     if (urlPath === null) return send(res, 400, 'Bad request');
     // Writes only from our own pages (blocks other websites from changing your setup).
-    if (req.method !== 'GET' && req.method !== 'HEAD' && !allowedOrigin(req.headers.origin, true)) return send(res, 403, 'Forbidden');
+    if (req.method !== 'GET' && req.method !== 'HEAD' && !allowedOrigin(req.headers.origin, true, req.headers.host)) return send(res, 403, 'Forbidden');
     if (urlPath === '/api/state') {
       if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, 'Method not allowed');
       if (!state) return send(res, 204);   // nothing saved yet (not an error)
       return send(res, 200, req.method === 'HEAD' ? '' : JSON.stringify(state), 'application/json');
     }
     if (urlPath === '/api/background') return handleBackground(req, res);
-    if (urlPath === '/api/health') return send(res, 200, JSON.stringify({ ok: true, clients: wss.clients.size }), 'application/json');
+    if (urlPath === '/api/health') {
+      if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, 'Method not allowed');
+      return send(res, 200, JSON.stringify({ ok: true, clients: wss.clients.size, uptime: Math.round(process.uptime()) }), 'application/json');
+    }
     if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, 'Method not allowed');
     if (urlPath === '/' || urlPath === '/overlay' || urlPath === '/overlay/') urlPath = '/index.html';
     if (!isPublic(urlPath)) return send(res, 404, 'Not found');
@@ -201,7 +312,7 @@ function createApp({ root = __dirname, dataDir = path.join(root, 'data'), port =
     server,
     path: '/ws',
     maxPayload: MAX_STATE,
-    verifyClient: ({ origin }) => allowedOrigin(origin),
+    verifyClient: ({ origin, req }) => allowedHost(req.headers.host, extraHosts) && allowedOrigin(origin, false, req.headers.host) && wss.clients.size < MAX_CLIENTS,
   });
   // ws re-emits the HTTP server's errors (EADDRINUSE…). Without a listener that's an
   // uncaught exception, even though listen() already reports it.
@@ -225,6 +336,8 @@ function createApp({ root = __dirname, dataDir = path.join(root, 'data'), port =
   wss.on('connection', (ws) => {
     ws.role = 'unknown';
     ws.alive = true;
+    const helloT = setTimeout(() => { if (ws.role === 'unknown') ws.terminate(); }, helloTimeout);
+    helloT.unref?.();
     ws.on('pong', () => { ws.alive = true; });
     ws.on('error', () => {});
     ws.on('message', (raw, isBinary) => {
@@ -234,16 +347,18 @@ function createApp({ root = __dirname, dataDir = path.join(root, 'data'), port =
       if (!msg || typeof msg !== 'object') return;
       switch (msg.type) {
         case 'hello':
+          if (ws.role !== 'unknown') return;   // a role is chosen once per connection
+          clearTimeout(helloT);
           ws.role = msg.role === 'overlay' ? 'overlay' : 'control';
           announce();
           break;
         case 'state': {          // full settings + skin from the control page: save and pass on
-          const st = msg.state;
-          if (ws.role !== 'control' || !st || typeof st !== 'object' || typeof st.settings !== 'object' || !st.settings) return;
-          state = { ...(state || {}), settings: st.settings };
-          if (typeof st.skin === 'string') state.skin = st.skin;
+          const st = cleanState(msg.state);
+          if (ws.role !== 'control' || !st) return;
+          state = { ...(state || {}), ...st };
           saveState(JSON.stringify(state));
-          broadcast(raw.toString(), ws, 'overlay');
+          // Overlays get the cleaned copy, never the raw message.
+          broadcast({ type: 'state', state: st }, ws, 'overlay');
           break;
         }
         case 'pose':            // live tracking, many times a second: just pass on
@@ -252,7 +367,7 @@ function createApp({ root = __dirname, dataDir = path.join(root, 'data'), port =
           break;
       }
     });
-    ws.on('close', () => { if (ws.role !== 'unknown') announce(); });
+    ws.on('close', () => { clearTimeout(helloT); if (ws.role !== 'unknown') announce(); });
   });
 
   // Drop connections that died without saying so (sleep, network change).
@@ -277,25 +392,50 @@ function createApp({ root = __dirname, dataDir = path.join(root, 'data'), port =
         });
       });
     },
+    /** Stop: drop clients, stop listening, and wait for the last settings write to finish. */
     close() {
       clearInterval(heartbeat);
       for (const c of wss.clients) c.terminate();
-      return new Promise((resolve) => { wss.close(); server.close(() => resolve()); });
+      return new Promise((resolve) => { wss.close(); server.close(() => resolve()); server.closeAllConnections?.(); })
+        .then(stateIdle);
     },
   };
   return app;
 }
 
-module.exports = { createApp, parsePath, isPublic };
+const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const MEDIA_TYPE_RE = /^(image|video)\/[\w.+-]+$/;
+
+/**
+ * The shared state as the server keeps it: { settings: object, skin?: data-URL PNG }.
+ * Anything else (arrays, bad skins, extra fields) is dropped. Returns null when unusable.
+ * @param {any} st
+ */
+function cleanState(st) {
+  if (!isPlainObject(st) || !isPlainObject(st.settings)) return null;
+  /** @type {{ settings: object, skin?: string }} */
+  const out = { settings: st.settings };
+  if (typeof st.skin === 'string' && SKIN_RE.test(st.skin)) out.skin = st.skin;
+  return out;
+}
+
+module.exports = { createApp, parsePath, isPublic, allowedHost, parseRange, hostName, cleanState };
 
 if (require.main === module) {
-  const port = Number(process.env.PORT) || 8417;
+  const rawPort = process.env.PORT;
+  const port = rawPort === undefined || rawPort === '' ? 8417 : Number(rawPort);
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    console.error(`\n  PORT must be a whole number from 0 to 65535, 0 = any free port (got "${rawPort}").\n`);
+    process.exit(1);
+  }
   const host = process.env.HOST || '127.0.0.1';
-  const app = createApp({ port });
+  const allowedHosts = (process.env.ALLOWED_HOSTS || '').split(',');
+  const app = createApp({ port, allowedHosts });
   app.listen(host).then((p) => {
     console.log('\n  Minecraft VTuber running');
     console.log(`    Control page (open in Chrome/Edge):  http://localhost:${p}`);
     console.log(`    OBS Browser Source URL:              http://localhost:${p}/overlay`);
+    if (host !== '127.0.0.1' && host !== 'localhost') console.log(`    Listening on ${host}: other devices on your network can open it too.`);
     console.log('  (Ctrl+C to stop)\n');
   }, (err) => {
     if (err.code === 'EADDRINUSE') {
@@ -305,7 +445,13 @@ if (require.main === module) {
     } else console.error(`\n  Could not start the server: ${err.message}\n`);
     process.exitCode = 1;
   });
-  const stop = () => { app.close().then(() => process.exit(0)); setTimeout(() => process.exit(0), 2000).unref(); };
+  let stopping = false;
+  const stop = () => {
+    if (stopping) process.exit(0);   // second Ctrl+C: quit now
+    stopping = true;
+    app.close().then(() => process.exit(0));
+    setTimeout(() => process.exit(0), 2000).unref();
+  };
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);
 }

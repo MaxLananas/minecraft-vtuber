@@ -32,14 +32,21 @@ export function headTarget(raw, tr) {
  * Kalidokit's stabilizeBlink, but measured from the eyes' on-screen width instead of
  * a fixed head angle.
  */
+/** An eye seen at less than this fraction of its calibrated width counts as hidden. */
+export const HIDDEN_EYE = 0.6;
+/** Gap between the blink "close" and "open again" thresholds (hysteresis). */
+export const BLINK_HYSTERESIS = 0.12;
+/** Where the head goes when it re-centres after the face was lost. */
+const CENTRE = Object.freeze({ headYaw: 0, headPitch: 0, headRoll: 0, lean: 0 });
+
 export function eyeClosures(raw, tr) {
   const n = tr.neutral;
   const method = tr.blinkMethod;
   let L = eyeClosure(raw.blinkL, raw.earL, { method, openEar: n.earL, openBlink: n.blinkL });
   let R = eyeClosure(raw.blinkR, raw.earR, { method, openEar: n.earR, openBlink: n.blinkR });
-  if (tr.stabilizeBlink && Number.isFinite(raw.visL) && Number.isFinite(raw.visR)) {
-    if (raw.visL < 0.6 && raw.visR >= raw.visL) L = R;
-    else if (raw.visR < 0.6) R = L;
+  if (tr.stabilizeBlink && Number.isFinite(raw.visL) && Number.isFinite(raw.visR) && Math.min(raw.visL, raw.visR) < HIDDEN_EYE) {
+    // The less visible eye copies the more visible one (ties: the left copies the right).
+    if (raw.visL <= raw.visR) L = R; else R = L;
   }
   if (!tr.winks) L = R = (L + R) / 2;
   return { L, R };
@@ -53,8 +60,8 @@ export class HeadFilter {
       mouthLevel: 0, talk: 0, t: 0, lost: false,
     };
     this.filters = Object.fromEntries(KEYS.map((k) => [k, new OneEuro(1, 0, 1, 0.5, 0.15)]));
-    this.blinkL = new Hysteresis(0.5, 0.38);
-    this.blinkR = new Hysteresis(0.5, 0.38);
+    this.blinkL = new Hysteresis(0.5, 0.5 - BLINK_HYSTERESIS);
+    this.blinkR = new Hysteresis(0.5, 0.5 - BLINK_HYSTERESIS);
     this.reset();
   }
 
@@ -95,7 +102,7 @@ export class HeadFilter {
       p.eyeL = p.eyeR = 0;
       const ret = tr.returnAfter;
       if (this.held && (ret <= 0 || now - this.lostSince < ret * 1000)) target = this.held;
-      else { target = { headYaw: 0, headPitch: 0, headRoll: 0, lean: 0 }; returning = !!this.held; }
+      else { target = CENTRE; returning = !!this.held; }
     }
 
     // Display stage: fast ease (smooths 30 fps steps) + turn-speed limit.
@@ -142,7 +149,7 @@ export class HeadFilter {
 
     // Blinks: no smoothing (a blink lasts ~150 ms), but two thresholds so a value
     // hovering at the threshold doesn't flicker. Mirror swaps which avatar eye responds.
-    const th = tr.blinkThreshold, off = Math.max(0.05, th - 0.12);
+    const th = tr.blinkThreshold, off = Math.max(0.05, th - BLINK_HYSTERESIS);
     const { L, R } = eyeClosures(raw, tr);
     let bl = this.blinkL.set(th, off).update(L), br = this.blinkR.set(th, off).update(R);
     let eL = L, eR = R;
@@ -151,6 +158,3 @@ export class HeadFilter {
     this.pose.eyeL = eL; this.pose.eyeR = eR;
   }
 }
-
-/** Kept for older imports. */
-export { HeadFilter as PoseFilter };

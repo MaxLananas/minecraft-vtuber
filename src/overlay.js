@@ -36,11 +36,23 @@ function lines(ctx, lm, conns, w, h) {
 // Upper-body skeleton: shoulders, arms, hands, and down to the hips.
 const BODY = [[11, 12], [11, 13], [13, 15], [12, 14], [14, 16], [15, 17], [15, 19], [15, 21], [17, 19],
   [16, 18], [16, 20], [16, 22], [18, 20], [11, 23], [12, 24], [23, 24]];
+// Connections that belong to an arm or hand (drawn thicker, blue when that arm is tracked);
+// the rest (shoulder line, torso sides, hips) are drawn faint.
+const ARM_LINKS = new Set(BODY.filter(([a, b]) => Math.max(a, b) >= 13 && Math.max(a, b) <= 22).map(([a, b]) => `${a}-${b}`));
+
+/** @type {WeakMap<HTMLCanvasElement, CanvasRenderingContext2D>} */
+const contexts = new WeakMap();
+/** The canvas's 2D context, looked up once per canvas. */
+function ctx2d(canvas) {
+  let c = contexts.get(canvas);
+  if (!c) { c = canvas.getContext('2d'); contexts.set(canvas, c); }
+  return c;
+}
 
 /** Draw the tracked arms. arms: ArmFilter.arms (which sides are tracked), mirror: swap colours. */
 export function drawBody(canvas, landmarks, { minVisibility, arms, mirror }) {
   if (!landmarks || !canvas.width) return;
-  const ctx = canvas.getContext('2d'), w = canvas.width, h = canvas.height;
+  const ctx = ctx2d(canvas), w = canvas.width, h = canvas.height;
   const lw = Math.max(1, w / 320);
   const ok = (i) => (landmarks[i]?.visibility ?? 0) >= minVisibility;
   // Subject-left joints (odd indices) drive the avatar's left arm unless mirrored.
@@ -48,7 +60,7 @@ export function drawBody(canvas, landmarks, { minVisibility, arms, mirror }) {
   ctx.lineCap = 'round';
   for (const [a, b] of BODY) {
     if (!ok(a) || !ok(b)) continue;
-    const isArm = a >= 13 || b >= 13 ? a < 23 && b < 23 : false;
+    const isArm = ARM_LINKS.has(`${a}-${b}`);
     ctx.strokeStyle = isArm ? (tracked(a) ? 'rgba(120,170,255,0.95)' : 'rgba(160,160,170,0.6)') : 'rgba(200,200,210,0.5)';
     ctx.lineWidth = lw * (isArm ? 3 : 2);
     ctx.beginPath();
@@ -66,7 +78,7 @@ export function drawBody(canvas, landmarks, { minVisibility, arms, mirror }) {
 /** Draw the precise hand tracker's result (green). hands: { left, right } from assignHands. */
 export function drawHands(canvas, hands) {
   if (!hands || !canvas.width) return;
-  const ctx = canvas.getContext('2d'), w = canvas.width, h = canvas.height;
+  const ctx = ctx2d(canvas), w = canvas.width, h = canvas.height;
   const lw = Math.max(1, w / 320);
   ctx.lineCap = 'round';
   for (const hand of [hands.left, hands.right]) {
@@ -88,7 +100,7 @@ export function drawOverlay(canvas, video, landmarks, { style, lost }) {
   const w = video.videoWidth, h = video.videoHeight;
   if (!w || !h) return;
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
-  const ctx = canvas.getContext('2d');
+  const ctx = ctx2d(canvas);
   ctx.clearRect(0, 0, w, h);
   if (!landmarks || style === 'off') return;
 

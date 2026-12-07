@@ -120,3 +120,13 @@ test('reconnect backoff grows, is capped and jittered', () => {
   assert.equal(backoff(20, mid), 10000);
   assert.ok(backoff(2, () => 0) < backoff(2, () => 0.999));
 });
+
+test('readPose keeps talk in 0..1 (it is an amount, not an angle)', () => {
+  const base = { t: 1, headYaw: 0, headPitch: 0, headRoll: 0, lean: 0, blinkL: false, blinkR: false, mouthLevel: 1 };
+  assert.equal(readPose({ ...base, talk: 3 }).talk, 1);
+  assert.equal(readPose({ ...base, talk: -2 }).talk, 0);
+  assert.equal(readPose({ ...base, talk: 0.4 }).talk, 0.4);
+  assert.equal(readPose({ ...base, talk: 'x' }).talk, 0);
+  // angles still allow the full ±π range
+  assert.equal(readPose({ ...base, headYaw: 3 }).headYaw, 3);
+});

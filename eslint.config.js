@@ -25,6 +25,20 @@ const rules = {
   eqeqeq: ['error', 'smart'],
   'no-var': 'error',
   'prefer-const': ['error', { destructuring: 'all' }],
+  'no-promise-executor-return': 'error',
+  'no-unmodified-loop-condition': 'error',
+  'no-unused-private-class-members': 'error',
+  'no-useless-catch': 'error',
+  'no-empty': ['error', { allowEmptyCatch: true }],
+  'no-cond-assign': ['error', 'except-parens'],
+  'no-compare-neg-zero': 'error',
+  'no-dupe-else-if': 'error',
+  'no-loss-of-precision': 'error',
+  'no-new-native-nonconstructor': 'error',
+  'array-callback-return': ['error', { checkForEach: false }],
+  'no-throw-literal': 'error',
+  'prefer-promise-reject-errors': 'error',
+  radix: 'error',
 };
 
 module.exports = [

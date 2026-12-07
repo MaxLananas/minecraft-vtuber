@@ -11,6 +11,8 @@ import { FaceLandmarker, PoseLandmarker, HandLandmarker, FilesetResolver } from 
 import * as THREE from 'three';
 import { faceMetrics, mouthOpenness } from './face-metrics.js';
 import { assignHands } from './hands.js';
+import { SupersededError, errorMessage } from './errors.js';
+import { frameTime } from './timing.js';
 
 const WASM = '/node_modules/@mediapipe/tasks-vision/wasm';
 const GCS = 'https://storage.googleapis.com/mediapipe-models';
@@ -22,7 +24,14 @@ export const MODELS = {
 const CAMERA_TIMEOUT = 12000;
 const MAX_ERRORS = 3;
 
-const exists = (url) => fetch(url, { method: 'HEAD' }).then((r) => r.ok).catch(() => false);
+/** Is a local model file there? Answered once per URL (a restarted tracker doesn't ask again). */
+const existsCache = new Map();
+const exists = (url) => {
+  if (!existsCache.has(url)) {
+    existsCache.set(url, fetch(url, { method: 'HEAD', cache: 'no-store' }).then((r) => r.ok).catch(() => false));
+  }
+  return existsCache.get(url);
+};
 
 /** Create a MediaPipe task from the local model if present (else Google's), GPU first. */
 async function createTask(Cls, fileset, model, options, cpuOnly = false) {
@@ -52,21 +61,8 @@ const FACE_OPTS = {
 const POSE_OPTS = { runningMode: 'VIDEO', numPoses: 1, minPoseDetectionConfidence: 0.5, minPosePresenceConfidence: 0.5, minTrackingConfidence: 0.5 };
 const HAND_OPTS = { runningMode: 'VIDEO', numHands: 2, minHandDetectionConfidence: 0.5, minHandPresenceConfidence: 0.5, minTrackingConfidence: 0.5 };
 
-/** Friendly message for getUserMedia errors. */
-export function cameraErrorMessage(e, what = 'Webcam') {
-  switch (e?.name) {
-    case 'NotAllowedError': case 'SecurityError':
-      return `${what} permission was denied. Allow it in the address bar, then try again.`;
-    case 'NotFoundError': case 'OverconstrainedError':
-      return `${what} not found. Is it plugged in?`;
-    case 'NotReadableError': case 'AbortError':
-      return `${what} is busy or blocked: another app (OBS, Discord, Zoom, Teams…) may be using it.`;
-    case 'TimeoutError':
-      return `${what} didn't respond. Unplug and replug it, or pick another one.`;
-    default:
-      return `${what} error: ${e?.message || e}`;
-  }
-}
+// Kept as a re-export for older imports; the helper lives with the other device code.
+export { mediaErrorMessage as cameraErrorMessage } from './devices.js';
 
 export class Tracker {
   constructor(video) {
@@ -98,6 +94,15 @@ export class Tracker {
     this.fps = 0;
     this.onEnded = null;      // camera switched off from outside
     this.onIssue = null;      // (message) non-fatal problem worth telling the user
+    /** @type {string} how mouth openness is measured: 'fused' | 'jaw' (set by the app from the settings) */
+    /** Which mouth measure to use ('fused' | 'jaw'); main.js replaces this with a live settings lookup. */
+    /** @type {() => string} */
+    this.mouthMetric = () => 'fused';
+    this.newFrame = false;    // set by requestVideoFrameCallback when the webcam delivered a frame
+    this.captureT = 0;        // capture time of that frame (ms, performance.now() clock), 0 = unknown
+    this._lastFrameT = 0;     // frame time handed to the filters last time (ms)
+    this._faceSample = { raw: null, seq: 0, t: 0 };
+    this._bodySample = { image: null, world: null, seq: 0, t: 0, hands: null };
     this._frames = 0; this._fpsT = performance.now(); this._poseTick = 0;
     this._m = new THREE.Matrix4();
     this._e = new THREE.Euler();
@@ -161,7 +166,7 @@ export class Tracker {
       else { this.handsOn = false; await this.setHands(handsOn); }
     } catch (e) {
       console.error(`Rebuilding the ${name} tracker failed`, e);
-      this.onIssue?.(`The ${name} tracker could not be restarted: ${e.message}`);
+      this.onIssue?.(`The ${name} tracker could not be restarted: ${errorMessage(e)}`);
     } finally {
       this.rebuilding[name] = false;
     }
@@ -203,8 +208,7 @@ export class Tracker {
     }
     if (token !== this.startToken) {   // stopped or restarted while we waited for permission
       for (const t of stream.getTracks()) t.stop();
-      const err = new Error('Camera start was superseded'); err.name = 'AbortError'; err.superseded = true;
-      throw err;
+      throw new SupersededError('Camera');
     }
     this.stream = stream;
     this.video.srcObject = stream;
@@ -213,20 +217,36 @@ export class Tracker {
     // game takes over. Report it so the app can reconnect. (Our own stop() doesn't fire this.)
     stream.getVideoTracks()[0]?.addEventListener('ended', () => { if (this.stream === stream) this.onEnded?.(); });
     // Browsers may pause a video nobody can see; the tracker still needs its frames.
-    this.video.onpause = () => { if (this.stream === stream) this.video.play().catch(() => {}); };
+    // At most one retry per second, so a browser that insists on pausing can't cause a play/pause loop.
+    let lastReplay = 0;
+    this.video.onpause = () => {
+      const now = performance.now();
+      if (this.stream !== stream || now - lastReplay < 1000) return;
+      lastReplay = now;
+      this.video.play().catch(() => {});
+    };
     // A live video's currentTime keeps advancing between frames, so it can't tell us
     // when a *new* webcam frame arrived. requestVideoFrameCallback can.
     this.newFrame = false;
     if ('requestVideoFrameCallback' in this.video) {
-      const onFrame = () => {
+      const onFrame = (_now, meta) => {
         if (this.stream !== stream) return;           // camera restarted/stopped
         this.newFrame = true;
+        // When the camera reports it, the moment the picture was taken: the filters then
+        // see the real spacing between frames instead of when we happened to poll them.
+        this.captureT = meta?.captureTime || meta?.expectedDisplayTime || 0;
         this.video.requestVideoFrameCallback(onFrame);
       };
       this.video.requestVideoFrameCallback(onFrame);
     }
     this._frames = 0; this._fpsT = performance.now();
     return usedId;
+  }
+
+  /** Stop, and also cancel a start() that is still waiting for camera permission. */
+  cancel() {
+    this.startToken++;
+    this.stop();
   }
 
   stop() {
@@ -254,13 +274,19 @@ export class Tracker {
   }
 
   /** Latest face measurement for HeadFilter. */
-  get faceSample() { return this.running ? { raw: this.raw, seq: this.seq, t: this.frameT } : null; }
+  get faceSample() {
+    if (!this.running) return null;
+    const f = this._faceSample;   // reused: this is read every rendered frame
+    f.raw = this.raw; f.seq = this.seq; f.t = this.frameT;
+    return f;
+  }
 
   /** Latest body measurement for ArmFilter. */
   get bodySample() {
-    return this.running && this.pose
-      ? { image: this.poseImage, world: this.poseWorld, seq: this.poseSeq, t: this.poseT, hands: this.handsBySide }
-      : null;
+    if (!this.running || !this.pose) return null;
+    const b = this._bodySample;
+    b.image = this.poseImage; b.world = this.poseWorld; b.seq = this.poseSeq; b.t = this.poseT; b.hands = this.handsBySide;
+    return b;
   }
 
   /** Call every animation frame. Returns true when a new measurement arrived. */
@@ -278,6 +304,9 @@ export class Tracker {
     let ts = performance.now();
     if (ts <= this.lastTs) ts = this.lastTs + 1;
     this.lastTs = ts;
+    const frameT = frameTime(this.captureT, ts, this._lastFrameT);
+    this._lastFrameT = frameT;
+    this.captureT = 0;
 
     const t0 = performance.now();
     const res = this.face ? this.run('face', () => this.face.detectForVideo(v, ts)) : null;
@@ -301,7 +330,7 @@ export class Tracker {
           this.handResult = null; this.handsBySide = { left: null, right: null };
         }
         this.poseSeq++;
-        this.poseT = ts / 1000;
+        this.poseT = frameT / 1000;
       }
     }
     if (!res) return false;   // face model failed this frame (being rebuilt): no new measurement
@@ -310,7 +339,7 @@ export class Tracker {
     if (now - this._fpsT > 1000) { this.fps = (this._frames * 1000) / (now - this._fpsT); this._frames = 0; this._fpsT = now; }
 
     this.seq++;
-    this.frameT = ts / 1000;
+    this.frameT = frameT / 1000;
     this.landmarks = res.faceLandmarks?.[0] ?? null;
     if (this.landmarks) this.lastLandmarks = this.landmarks;
     this.raw = this.landmarks && res.facialTransformationMatrixes?.length ? this.measure(res, v.videoWidth, v.videoHeight) : null;
@@ -326,6 +355,7 @@ export class Tracker {
     if (![this._e.x, this._e.y, this._e.z, this._p.x, this._p.y].every(Number.isFinite)) return null;
     const bs = {};
     for (const c of res.faceBlendshapes?.[0]?.categories ?? []) bs[c.categoryName] = c.score;
+    /** @type {Partial<ReturnType<typeof faceMetrics>>} */
     const geo = faceMetrics(this.landmarks, w, h) ?? {};
     return {
       yaw: this._e.y, pitch: this._e.x, roll: this._e.z,
@@ -333,7 +363,7 @@ export class Tracker {
       blinkL: bs.eyeBlinkLeft ?? NaN, blinkR: bs.eyeBlinkRight ?? NaN,  // subject's own left/right
       earL: geo.earL ?? NaN, earR: geo.earR ?? NaN, visL: geo.visL ?? 1, visR: geo.visR ?? 1,
       jaw: bs.jawOpen ?? 0, lip: geo.lip ?? NaN,
-      mouth: mouthOpenness(bs.jawOpen ?? 0, geo.lip, Math.min(geo.visL ?? 1, geo.visR ?? 1), this.mouthMetric),
+      mouth: mouthOpenness(bs.jawOpen ?? 0, geo.lip, Math.min(geo.visL ?? 1, geo.visR ?? 1), this.mouthMetric()),
     };
   }
 }

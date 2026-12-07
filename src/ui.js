@@ -1,10 +1,13 @@
 // Settings panel (lil-gui). Every change writes into app.settings and calls back into the app.
 import GUI from 'lil-gui';
+import { MAX_LIGHTS } from './settings.js';
 
 export function buildGui(app) {
   const s = app.settings;
   const gui = new GUI({ title: 'Minecraft VTuber  ·  H to hide', width: 320 });
-  const rebuild = () => { app.rebuildModel(); app.save(); };
+  // Rebuilding the voxel model is the most expensive thing the UI can trigger; a slider
+  // drag fires many changes per frame, so rebuilds are coalesced to one per frame.
+  const rebuild = () => { app.scheduleRebuild(); app.save(); };
   const relight = () => { app.applyLighting(); app.save(); };
   const rescene = () => { app.applyScene(); app.save(); };
   const save = () => app.save();
@@ -19,16 +22,18 @@ export function buildGui(app) {
 
   // ---- Model
   const fModel = gui.addFolder('Model');
-  fModel.add(s.model, 'voxelSize', 0.3, 1, 0.01).name('Voxel size').onFinishChange(rebuild).onChange(() => app.rebuildModel());
+  fModel.add(s.model, 'voxelSize', 0.3, 1, 0.01).name('Voxel size').onChange(() => app.scheduleRebuild()).onFinishChange(rebuild);
   fModel.add(s.model, 'showOuter').name('Outer layer (hat/jacket)').onChange(rebuild);
   fModel.add(s.model, 'outerStyle', { '3D voxels': 'voxel', 'Flat (vanilla)': 'flat' }).name('Outer layer style').onChange(rebuild);
-  fModel.add(s.model, 'outerThickness', 0.25, 2, 0.05).name('Outer layer depth').onChange(() => app.rebuildModel()).onFinishChange(rebuild);
-  fModel.add(s.model, 'shading', { 'Lit': 'lit', 'Unlit (flat colours)': 'unlit' }).name('Shading').onChange(rebuild);
-  fModel.add(s.model, 'roughness', 0, 1, 0.01).name('Surface roughness').onChange(rebuild);
-  fModel.add(s.model, 'showLegs').name('Show legs').onChange(rebuild);
+  fModel.add(s.model, 'outerThickness', 0.25, 2, 0.05).name('Outer layer depth').onChange(() => app.scheduleRebuild()).onFinishChange(rebuild);
+  fModel.add(s.model, 'shading', { 'Lit': 'lit', 'Unlit (flat colours)': 'unlit' }).name('Shading').onChange(() => { app.avatar.applyCheap(s); save(); });
+  // Roughness is a material setting: no geometry rebuild needed.
+  fModel.add(s.model, 'roughness', 0, 1, 0.01).name('Surface roughness').onChange(() => { app.avatar.applyCheap(s); save(); });
+  fModel.add(s.model, 'showLegs').name('Show legs').onChange(() => { app.avatar.applyCheap(s); save(); });
   fModel.add(s.model, 'elbows').name('Bendable elbows').onChange(rebuild);
-  fModel.add(s.model, 'elbowRow', 1, 10, 1).name('Elbow joint row (0 = shoulder)').onChange(rebuild);
-  fModel.add(s.model, 'scale', 0.3, 3, 0.01).name('Model scale').onChange(rebuild);
+  fModel.add(s.model, 'elbowRow', 1, 10, 1).name('Elbow joint row (1 = by shoulder)').onChange(rebuild);
+  // Scale only changes the root transform (and the shadow box): no rebuild either.
+  fModel.add(s.model, 'scale', 0.3, 3, 0.01).name('Model scale').onChange(() => { app.avatar.applyCheap(s); app.applyLighting(); save(); });
 
   // ---- Faces
   const fFace = gui.addFolder('Expressions (faces)');
@@ -117,7 +122,12 @@ export function buildGui(app) {
   fLight.add({ add: () => addLight('point') }, 'add').name('＋ Add point light');
   const lightFolders = [];
   function addLight(type) {
-    s.lighting.lights.push({ name: `${type === 'point' ? 'Point' : 'Directional'} light ${s.lighting.lights.length + 1}`, type, color: '#ffffff', intensity: type === 'point' ? 1.5 : 1, x: 20, y: 30, z: 30, castShadow: false, range: 0 });
+    if (s.lighting.lights.length >= MAX_LIGHTS) { app.hud?.toast?.(`At most ${MAX_LIGHTS} lights.`); return; }
+    const base = type === 'point' ? 'Point' : 'Directional';
+    const names = new Set(s.lighting.lights.map((l) => l.name));
+    let n = s.lighting.lights.length + 1;
+    while (names.has(`${base} light ${n}`)) n++;
+    s.lighting.lights.push({ name: `${base} light ${n}`, type, color: '#ffffff', intensity: type === 'point' ? 1.5 : 1, x: 20, y: 30, z: 30, castShadow: false, range: 0 });
     relight(); renderLights();
   }
   function renderLights() {

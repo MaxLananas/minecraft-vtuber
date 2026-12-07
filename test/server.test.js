@@ -125,7 +125,7 @@ test('interrupted upload leaves no temp file and the server keeps working', asyn
     s.write(Buffer.alloc(1000));
     setTimeout(() => { s.destroy(); resolve(); }, 50);
   });
-  await new Promise((r) => setTimeout(r, 100));
+  await new Promise((r) => { setTimeout(r, 100); });
   assert.deepEqual(fs.readdirSync(dataDir).filter((f) => f.endsWith('.tmp')), []);
   assert.equal((await fetch(`${base}/`)).status, 200);
 });
@@ -139,7 +139,7 @@ function connect(role) {
     ws.on('error', reject);
   });
 }
-const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
 async function until(fn, ms = 2000) {
   const end = Date.now() + ms;
   while (Date.now() < end) { if (fn()) return true; await wait(10); }

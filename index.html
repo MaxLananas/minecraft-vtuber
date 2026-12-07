@@ -3,6 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Webcam face and body tracking for a 3D Minecraft skin VTuber model, with an OBS overlay.">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#161922">
+  <!-- Content Security Policy. The sha256 is the import map below: test/csp.test.js fails if they drift apart. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-GlESVK9+NgANRESQIAX78529bCZI0xbOYfcIM276E4g=' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob: http: https:; media-src 'self' data: blob:; connect-src 'self' https:; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>Minecraft VTuber</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'><rect width='8' height='8' fill='%23e3b08a'/><rect width='8' height='2' fill='%233d2a1e'/><rect x='1' y='4' width='1' height='1' fill='%23fff'/><rect x='2' y='4' width='1' height='1' fill='%233b6fd1'/><rect x='5' y='4' width='1' height='1' fill='%233b6fd1'/><rect x='6' y='4' width='1' height='1' fill='%23fff'/></svg>">
   <script type="importmap">
@@ -35,6 +40,7 @@
     #status.ok .dot { background: #3ddc84; } #status.warn .dot { background: #f2c57c; } #status.err .dot { background: #ff5d6c; }
     #toast { left: 50%; bottom: 24px; transform: translateX(-50%); padding: 8px 14px; border-radius: 6px; background: #000c; opacity: 0; transition: opacity .25s; pointer-events: none; }
     #toast.show { opacity: 1; }
+    #toast.error { color: #ff8c96; }
     #fps { top: 12px; left: 50%; transform: translateX(-50%); padding: 5px 10px; border-radius: 6px; background: #000a; font: 12px/1.3 ui-monospace, Consolas, monospace; display: none; white-space: nowrap; }
     #fps b { color: #7fd4c4; font-weight: 600; } #fps .sep { color: #555c6e; margin: 0 7px; }
     #drop { inset: 0; display: none; place-items: center; background: #0d2a26cc; border: 3px dashed #7fd4c4; font-size: 22px; z-index: 20; }
@@ -67,24 +73,33 @@
     body.overlay-mode .lil-gui.root, body.overlay-mode .hud, body.overlay-mode #face-editor { display: none !important; }
     body.overlay-mode #stage { cursor: default; }
     body.hide-ui .lil-gui.root, body.hide-ui .hud:not(#toast):not(.keep) { display: none !important; }
+    #face-editor button:disabled { opacity: .45; cursor: default; }
+    #face-editor .fe-undo, #face-editor .fe-redo { flex: 0 0 auto; }
+    #face-editor .fe-copy { flex: 1; min-width: 0; text-overflow: ellipsis; }
+    #face-editor select option { background: #2a2f3d; color: #e8e9ee; }
+    #face-editor :focus-visible, .fe-canvas-wrap canvas:focus-visible { outline: 2px solid #7fd4c4; outline-offset: 2px; }
+    .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+    noscript { position: fixed; inset: 0; display: grid; place-items: center; padding: 24px; text-align: center; background: #161922; font-size: 16px; }
+    @media (prefers-reduced-motion: reduce) { #toast { transition: none; } }
   </style>
 </head>
 <body>
   <div id="bg"></div>
-  <canvas id="stage"></canvas>
-  <div id="status" class="hud"><span class="dot"></span><span id="status-text">Loading…</span></div>
-  <div id="mic" class="hud">
-    <div class="row"><span>👄 Mouth</span><span id="mic-state">closed</span></div>
-    <div class="meter" data-m="mic" title="Microphone level"><span>🎤</span><div class="bar"><div class="fill"></div><div class="tick quiet"></div><div class="tick loud"></div></div></div>
-    <div class="meter" data-m="face" title="Mouth openness from face tracking"><span>🙂</span><div class="bar"><div class="fill"></div><div class="tick quiet"></div><div class="tick loud"></div></div></div>
+  <noscript>Minecraft VTuber needs JavaScript. Turn it on for this page (it only runs on your own computer).</noscript>
+  <canvas id="stage" aria-label="3D view of your Minecraft avatar" role="img"></canvas>
+  <div id="status" class="hud" aria-label="Tracking status"><span class="dot" aria-hidden="true"></span><span id="status-text">Loading…</span></div>
+  <div id="mic" class="hud" aria-label="Mouth meter">
+    <div class="row"><span>👄 Mouth</span><span id="mic-state" aria-live="off">closed</span></div>
+    <div class="meter" data-m="mic" title="Microphone level" role="meter" aria-label="Microphone level" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span aria-hidden="true">🎤</span><div class="bar"><div class="fill"></div><div class="tick quiet"></div><div class="tick loud"></div></div></div>
+    <div class="meter" data-m="face" title="Mouth openness from face tracking" role="meter" aria-label="Mouth openness" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span aria-hidden="true">🙂</span><div class="bar"><div class="fill"></div><div class="tick quiet"></div><div class="tick loud"></div></div></div>
   </div>
-  <div id="preview" class="hud"><video id="video" playsinline muted></video><canvas id="overlay"></canvas><span class="tag" id="preview-tag">webcam</span></div>
+  <div id="preview" class="hud" aria-label="Webcam preview"><video id="video" playsinline muted disablepictureinpicture></video><canvas id="overlay" aria-hidden="true"></canvas><span class="tag" id="preview-tag">webcam</span></div>
   <div id="fps" class="hud"></div>
-  <div id="toast" class="hud"></div>
-  <div id="drop" class="hud">Drop a skin PNG, a background image/video, or a settings file</div>
-  <input id="file-skin" type="file" accept="image/png" hidden>
-  <input id="file-bg" type="file" accept="image/*,video/*" hidden>
-  <input id="file-settings" type="file" accept="application/json,.json" hidden>
+  <div id="toast" class="hud" role="status" aria-live="polite" aria-atomic="true"></div>
+  <div id="drop" class="hud" aria-hidden="true">Drop a skin PNG, a background image/video, or a settings file</div>
+  <input id="file-skin" type="file" accept="image/png,image/*" hidden aria-label="Skin file">
+  <input id="file-bg" type="file" accept="image/*,video/*" hidden aria-label="Background file">
+  <input id="file-settings" type="file" accept="application/json,.json" hidden aria-label="Settings file">
   <script type="module" src="/src/main.js"></script>
 </body>
 </html>

@@ -4,10 +4,21 @@ on:
   push:
   pull_request:
 
+# Read-only token: CI only needs to read the code.
+permissions:
+  contents: read
+
+# A newer push to the same branch cancels the older, now pointless, run.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
+      fail-fast: false
       matrix:
         node: [20, 22]
     steps:
@@ -18,12 +29,14 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run lint
+      - run: npm run typecheck
       - run: npm test
 
   browser:
     # Loads the app in headless Chrome with a fake webcam (Chrome's test pattern, so no
     # face: checks page errors, the OBS overlay link, reconnects and GPU-reset handling).
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

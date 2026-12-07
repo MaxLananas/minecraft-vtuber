@@ -1,7 +1,16 @@
 // Microphone volume -> mouth state (closed / talking / loud).
+import { SupersededError } from './errors.js';
+import { approach } from './filters.js';
 
 export class Mic {
-  constructor() { this.stream = null; this.ctx = null; this.analyser = null; this.buf = null; this.token = 0; this.onEnded = null; }
+  constructor() {
+    /** @type {MediaStream|null} */ this.stream = null;
+    /** @type {AudioContext|null} */ this.ctx = null;
+    /** @type {AnalyserNode|null} */ this.analyser = null;
+    /** @type {Float32Array<ArrayBuffer>|null} */ this.buf = null;
+    this.token = 0;              // bumped by every start/stop: cancels a start waiting for permission
+    /** @type {null | (() => void)} */ this.onEnded = null;
+  }
 
   get running() { return !!this.stream; }
 
@@ -29,8 +38,7 @@ export class Mic {
     }
     if (token !== this.token) {   // stopped/restarted while waiting for permission
       for (const t of stream.getTracks()) t.stop();
-      const err = new Error('Microphone start was superseded'); err.name = 'AbortError'; err.superseded = true;
-      throw err;
+      throw new SupersededError('Microphone');
     }
     try {
       this.ctx = new AudioContext();
@@ -55,6 +63,12 @@ export class Mic {
       window.addEventListener('keydown', resume, { once: true });
     }
     return used;
+  }
+
+  /** Stop, and also cancel a start() that is still waiting for permission. */
+  cancel() {
+    this.token++;
+    this.stop();
   }
 
   stop() {
@@ -101,12 +115,12 @@ export class MouthGate {
   update(rawDb, a, now, dt) {
     const db = (Number.isFinite(rawDb) ? rawDb : -100) + a.gain;
     // Fast attack, slower release on the displayed level.
-    this.db = db > this.db ? db : this.db + (db - this.db) * Math.min(1, dt * 12);
+    this.db = db > this.db ? db : this.db + (db - this.db) * approach(dt, 12);
     const loud = Math.max(a.loudDb, a.quietDb);   // a "loud" mark below "talking" would skip talking
     applyHold(this, db >= loud ? 2 : db >= a.quietDb ? 1 : 0, a.holdMs, now);
     // 0..1 "how much are you talking" for head bob.
     const t = Math.max(0, Math.min(1, (this.db - a.quietDb) / Math.max(6, loud - a.quietDb + 10)));
-    this.talk += (t - this.talk) * Math.min(1, dt * 15);
+    this.talk += (t - this.talk) * approach(dt, 15);
     return this.level;
   }
 }
@@ -117,11 +131,11 @@ export class FaceMouthGate {
 
   update(jaw, a, now, dt) {
     if (!Number.isFinite(jaw)) jaw = 0;
-    this.jaw += (jaw - this.jaw) * Math.min(1, dt * 25);
+    this.jaw += (jaw - this.jaw) * approach(dt, 25);
     const loud = Math.max(a.faceLoud, a.faceQuiet);
     applyHold(this, this.jaw >= loud ? 2 : this.jaw >= a.faceQuiet ? 1 : 0, a.holdMs, now);
     const t = Math.max(0, Math.min(1, (this.jaw - a.faceQuiet) / Math.max(0.05, loud - a.faceQuiet)));
-    this.talk += (t - this.talk) * Math.min(1, dt * 15);
+    this.talk += (t - this.talk) * approach(dt, 15);
     return this.level;
   }
 }

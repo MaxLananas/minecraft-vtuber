@@ -2,12 +2,15 @@
 // Everything writes to the DOM only when the text actually changes.
 
 const $ = (id) => document.getElementById(id);
+/** querySelector typed as an HTMLElement (the HUD only queries its own markup). */
+const q = (root, sel) => /** @type {HTMLElement|null} */ (root.querySelector(sel));
 
 export class Hud {
   constructor() {
     this._statusText = null;
     this._statusLevel = null;
     this._micLabel = null;
+    /** @type {any} */
     this._toastT = 0;
   }
 
@@ -23,10 +26,15 @@ export class Hud {
     const t = $('toast');
     if (!t) return;
     t.textContent = text;
-    t.style.color = error ? '#ff8c96' : '';
+    t.classList.toggle('error', error);
+    // Errors interrupt a screen reader; other messages wait their turn.
+    t.setAttribute('role', error ? 'alert' : 'status');
+    t.setAttribute('aria-live', error ? 'assertive' : 'polite');
     t.classList.add('show');
     clearTimeout(this._toastT);
-    this._toastT = setTimeout(() => t.classList.remove('show'), error ? 4200 : 2600);
+    // Long messages stay up longer (reading time ~ 15 characters per second).
+    const ms = Math.min(12000, Math.max(error ? 4200 : 2600, text.length * 65));
+    this._toastT = setTimeout(() => t.classList.remove('show'), ms);
   }
 
   /** FPS / timing counter. parts: array of HTML-safe strings we built ourselves. */
@@ -50,13 +58,15 @@ export class Hud {
     if (!m.showMic && !m.showFace) return;
     const pct = (v) => `${Math.max(0, Math.min(100, v))}%`;
     const set = (name, show, value, quiet, loud) => {
-      const row = el.querySelector(`[data-m="${name}"]`);
+      const row = q(el, `[data-m="${name}"]`);
       if (!row) return;
       row.style.display = show ? 'flex' : 'none';
       if (!show) return;
-      row.querySelector('.fill').style.width = pct(value);
-      row.querySelector('.tick.quiet').style.left = pct(quiet);
-      row.querySelector('.tick.loud').style.left = pct(loud);
+      const fill = q(row, '.fill'), tq = q(row, '.tick.quiet'), tl = q(row, '.tick.loud');
+      if (fill) fill.style.width = pct(value);
+      if (tq) tq.style.left = pct(quiet);
+      if (tl) tl.style.left = pct(loud);
+      row.setAttribute('aria-valuenow', String(Math.round(Math.max(0, Math.min(100, value)))));
     };
     const db = (v) => ((v + 80) / 80) * 100;
     set('mic', m.showMic, db(m.micDb), db(m.quietDb), db(m.loudDb));

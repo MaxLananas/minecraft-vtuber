@@ -3,7 +3,11 @@
 
 export const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 export const lerp = (a, b, t) => a + (b - a) * t;
-export const smoothstep = (e0, e1, x) => { const t = clamp((x - e0) / (e1 - e0), 0, 1); return t * t * (3 - 2 * t); };
+export const smoothstep = (e0, e1, x) => {
+  if (e1 === e0) return x < e0 ? 0 : 1;   // a step, instead of 0/0 = NaN
+  const t = clamp((x - e0) / (e1 - e0), 0, 1);
+  return t * t * (3 - 2 * t);
+};
 
 /**
  * The UI's "smoothing" slider (0 = raw … 0.95 = very smooth) as a 1€ filter minimum

@@ -47,6 +47,11 @@ const perpTo = (v, axis, out) => { out.copy(v).addScaledVector(axis, -v.dot(axis
 /** Is a normalised image landmark inside the picture (with a small margin)? */
 export const inFrame = (p, margin = 0.02) => !!p && p.x > -margin && p.x < 1 + margin && p.y > -margin && p.y < 1 + margin;
 
+// Raised arms (waving) often put the elbow just outside the bottom/side of the picture
+// while the shoulder and the wrist are clearly visible. The model's estimate of an
+// elbow slightly outside the frame is still usable, so it gets a wider margin.
+export const ELBOW_MARGIN = 0.15;
+
 const BONE_MIN = 0.55, BONE_MAX = 1.7;   // allowed bone length vs its running average
 const SWING = 1.2;                       // rad: bigger upper-arm swings between two frames are suspicious
 
@@ -80,7 +85,9 @@ export class ArmFilter {
     this.torso.confirm.reset();
     this.torsoRaw = null;
     for (const f of this.lm.values()) f.reset();
+    this.fw = [];
     this.lastSeq = -1;
+    this.stats.rejectedBones = this.stats.rejectedSwings = 0;
   }
 
   /**
@@ -106,14 +113,15 @@ export class ArmFilter {
         else { arm.q.slerp(arm.qT, a); arm.qe.slerp(arm.qeT, a); }
       }
       const target = arm.seen && arm.hasTarget ? 1 : 0;
-      arm.w += (target - arm.w) * clamp(dt * (target ? 8 : 3), 0, 1);
+      arm.w += (target - arm.w) * approach(dt, target ? 8 : 3);
     }
     const t = this.torso, useTorso = settings.arms.torso && t.seen;
     if (useTorso) { if (t.w < 0.01) { t.yaw = t.yawT; t.roll = t.rollT; } else { t.yaw += (t.yawT - t.yaw) * a; t.roll += (t.rollT - t.roll) * a; } }
-    t.w += ((useTorso ? 1 : 0) - t.w) * clamp(dt * (useTorso ? 6 : 2), 0, 1);
+    t.w += ((useTorso ? 1 : 0) - t.w) * approach(dt, useTorso ? 6 : 2);
     return this.arms;
   }
 
+  /** Filtered world position of landmark i in the latest frame (diagnostics and tests). */
   filtered(i) { return this.fw[i]; }
 
   ingest(body, settings) {
@@ -144,8 +152,11 @@ export class ArmFilter {
       const src = IDX[srcSide];
       const needEnd = elbows ? src.wrist : (s.aim === 'elbow' ? src.elbow : src.wrist);
       const thr = arm.seen ? s.minVisibility - 0.1 : s.minVisibility;
-      const ok = Math.min(vis(src.shoulder), vis(src.elbow), vis(needEnd)) >= thr &&
-        inFrame(image[src.shoulder]) && inFrame(image[src.elbow]) && inFrame(image[needEnd]) &&
+      // The elbow may be a little outside the picture when it isn't the point being aimed at.
+      const elbowMargin = needEnd === src.elbow ? 0.02 : ELBOW_MARGIN;
+      const elbowThr = needEnd === src.elbow ? thr : Math.min(thr, 0.35);
+      const ok = Math.min(vis(src.shoulder), vis(needEnd)) >= thr && vis(src.elbow) >= elbowThr &&
+        inFrame(image[src.shoulder]) && inFrame(image[src.elbow], elbowMargin) && inFrame(image[needEnd]) &&
         finite(world[src.shoulder]) && finite(world[src.elbow]) && finite(world[src.wrist]);
       let glitch = false;
       if (ok) {
@@ -232,13 +243,16 @@ export class ArmFilter {
   ingestTorso(image, fw, settings, vis) {
     const mirror = settings.tracking.mirror, n = settings.tracking.neutral, t = this.torso;
     const A = IDX[mirror ? 'right' : 'left'].shoulder, B = IDX[mirror ? 'left' : 'right'].shoulder;  // avatar left, avatar right
-    const ok = fw[A] && fw[B] && Math.min(vis(A), vis(B)) >= 0.5 && inFrame(image[A]) && inFrame(image[B]);
-    t.seen = t.confirm.update(!!ok);
-    if (!ok) return;
+    const visible = !!(fw[A] && fw[B] && Math.min(vis(A), vis(B)) >= 0.5 && inFrame(image[A]) && inFrame(image[B]));
     const m = mirror ? -1 : 1;
     // Avatar-space shoulder line (avatar right -> avatar left), full depth.
-    const dx = (fw[A].x - fw[B].x) * m, dy = -(fw[A].y - fw[B].y), dz = -(fw[A].z - fw[B].z);
-    if (dx < 0.05) return;   // shoulders crossed or edge-on: not a usable reading
+    const dx = visible ? (fw[A].x - fw[B].x) * m : 0;
+    // Shoulders crossed or edge-on is not a usable reading either: it counts as "not seen"
+    // (so the body eases back) instead of silently keeping an old target.
+    const ok = visible && dx >= 0.05;
+    t.seen = t.confirm.update(ok);
+    if (!ok) return;
+    const dy = -(fw[A].y - fw[B].y), dz = -(fw[A].z - fw[B].z);
     const yaw = Math.atan2(-dz, dx), roll = Math.atan2(dy, dx);
     this.torsoRaw = { yaw, roll };
     t.yawT = clamp(yaw - n.torsoYaw, -0.7, 0.7);

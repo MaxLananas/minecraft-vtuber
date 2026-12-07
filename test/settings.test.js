@@ -125,3 +125,43 @@ test('DEFAULTS returns fresh objects each time', () => {
   assert.equal(b.tracking.neutral.yaw, 0);
   assert.equal(b.lighting.lights.length, 3);
 });
+
+test('elbowRow label matches its range, light list capped at MAX_LIGHTS', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const ui = await readFile(new URL('../src/ui.js', import.meta.url), 'utf8');
+  const m = ui.match(/'elbowRow',\s*(\d+),\s*(\d+)[^)]*\)\.name\('([^']+)'\)/);
+  assert.ok(m, 'elbowRow control found');
+  const min = Number(m[1]);
+  const said = m[3].match(/\((\d+) =/);
+  assert.ok(!said || Number(said[1]) >= min, `label "${m[3]}" mentions a value below the minimum ${min}`);
+  const { MAX_LIGHTS, sanitizeSettings } = await import('../src/settings.js');
+  const many = Array.from({ length: MAX_LIGHTS + 5 }, (_, i) => ({ name: `L${i}`, type: 'point' }));
+  assert.equal(sanitizeSettings({ lighting: { lights: many } }).lighting.lights.length, MAX_LIGHTS);
+  assert.match(ui, /lights\.length >= MAX_LIGHTS/, 'the Add light button respects the cap');
+});
+
+test('every null default has a cleaning function (nothing unchecked passes)', async () => {
+  const { SCHEMA, sanitize } = await import('../src/settings.js');
+  const missing = [];
+  const walk = (d, s, p) => {
+    for (const k of Object.keys(d)) {
+      const v = d[k], sp = s?.[k];
+      if (v === null && typeof sp !== 'function') missing.push(p + k);
+      else if (v && typeof v === 'object' && !Array.isArray(v) && typeof sp !== 'function') walk(v, sp, `${p}${k}.`);
+    }
+  };
+  walk(DEFAULTS(), SCHEMA, '');
+  assert.deepEqual(missing, []);
+  assert.equal(sanitize({ evil: true }, null, undefined), null, 'no schema: dropped');
+});
+
+test('debounced saves to two storages do not cancel each other', async () => {
+  const { saveSettings } = await import('../src/settings.js');
+  const mk = () => { const m = new Map(); return { m, getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, v) }; };
+  const a = mk(), b = mk();
+  saveSettings({ n: 1 }, a);
+  saveSettings({ n: 2 }, b);
+  await new Promise((r) => { setTimeout(r, 400); });
+  assert.equal(JSON.parse(a.m.get(SETTINGS_KEY)).n, 1);
+  assert.equal(JSON.parse(b.m.get(SETTINGS_KEY)).n, 2);
+});

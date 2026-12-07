@@ -11,7 +11,9 @@
 import * as THREE from 'three';
 import { clamp, lerp } from './filters.js';
 
-const NUM = ['headYaw', 'headPitch', 'headRoll', 'lean', 'talk'];
+const ANGLES = ['headYaw', 'headPitch', 'headRoll', 'lean'];
+// Every numeric field that is interpolated between snapshots.
+const NUM = [...ANGLES, 'talk'];
 const MAX_BUFFER = 32;
 
 function readArm(src) {
@@ -24,7 +26,10 @@ function readArm(src) {
 export function readPose(m) {
   if (!m || typeof m !== 'object' || !Number.isFinite(m.t)) return null;
   const s = { t: m.t, blinkL: !!m.blinkL, blinkR: !!m.blinkR, mouthLevel: clamp(m.mouthLevel | 0, 0, 2) };
-  for (const k of NUM) { const v = Number(m[k]); s[k] = Number.isFinite(v) ? clamp(v, -Math.PI, Math.PI) : 0; }
+  for (const k of ANGLES) { const v = Number(m[k]); s[k] = Number.isFinite(v) ? clamp(v, -Math.PI, Math.PI) : 0; }
+  // `talk` is a 0..1 mouth-open amount, not an angle.
+  const talk = Number(m.talk);
+  s.talk = Number.isFinite(talk) ? clamp(talk, 0, 1) : 0;
   s.arms = { left: readArm(m.arms?.left), right: readArm(m.arms?.right) };
   const tr = m.torso;
   s.torso = tr && [tr.yaw, tr.roll, tr.w].every(Number.isFinite) ? { yaw: clamp(tr.yaw, -1, 1), roll: clamp(tr.roll, -1, 1), w: clamp(tr.w, 0, 1) } : null;

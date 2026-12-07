@@ -6,8 +6,10 @@
   "scripts": {
     "start": "node server.js",
     "test": "node --test test/*.test.js",
+    "test:coverage": "node --test --experimental-test-coverage test/*.test.js",
     "lint": "eslint .",
-    "check": "npm run lint && npm test",
+    "typecheck": "tsc -p jsconfig.json",
+    "check": "npm run lint && npm run typecheck && npm test",
     "test:browser": "node test/browser/smoke.mjs"
   },
   "type": "commonjs",
@@ -19,8 +21,11 @@
   },
   "private": true,
   "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/three": "^0.187.0",
     "eslint": "^9.39.5",
-    "globals": "^15.15.0"
+    "globals": "^15.15.0",
+    "typescript": "^5.9.3"
   },
   "engines": {
     "node": ">=20"

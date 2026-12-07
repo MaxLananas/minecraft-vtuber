@@ -167,16 +167,19 @@ function buildPart(def, skin, opts) {
  */
 function addElbowSkin(geo, splitY) {
   const pos = geo.attributes.position;
-  const idx = new Uint16Array(pos.count * 4), w = new Float32Array(pos.count * 4);
+  // Two bones: a byte per index is plenty (three.js accepts 8-bit skin indices).
+  const idx = new Uint8Array(pos.count * 4), w = new Float32Array(pos.count * 4);
   for (let i = 0; i < pos.count; i++) {
     idx[i * 4] = pos.getY(i) > splitY - 1e-4 ? 0 : 1;
     w[i * 4] = 1;
   }
-  geo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(idx, 4));
+  geo.setAttribute('skinIndex', new THREE.Uint8BufferAttribute(idx, 4));
   geo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(w, 4));
 }
 
 const X_AXIS = new THREE.Vector3(1, 0, 0);
+/** Cache key of an expression: right eye, left eye, mouth level. */
+const faceKeyOf = (state) => `${+!!state.eyeR}${+!!state.eyeL}${Math.max(0, Math.min(2, state.mouth | 0))}`;
 const _elbowIdle = new THREE.Quaternion();
 
 /** The rigged avatar: pivot groups + meshes. The head is rebuilt per expression. */
@@ -196,9 +199,22 @@ export class Avatar {
     g.head.position.set(0, 12, 0);
     this.root.add(g.rightLeg, g.leftLeg, g.torso);
     g.torso.add(g.body, g.rightArm, g.leftArm, g.head);
+    /** @type {Record<string, THREE.Mesh | THREE.SkinnedMesh>} */
     this.meshes = {};
+    /** @type {Map<string, THREE.BufferGeometry>} */
     this.faceCache = new Map();
+    /** @type {string|null} */
     this.faceKey = null;
+    /** @type {Record<string, THREE.Bone>} */
+    this.elbows = {};
+    this.skin = null;
+    this.settings = null;
+    this.opts = null;
+    this.headDef = null;
+    this.slim = false;
+    this._warmT = 0;
+    /** @type {THREE.BufferGeometry|null} head geometry to dispose once the head shows another one */
+    this._stale = null;
   }
 
   build(skin, settings) {
@@ -220,7 +236,11 @@ export class Avatar {
     this.elbows = {};
     for (const [name, def] of Object.entries(defs)) {
       const old = this.meshes[name];
-      if (old) { if (name !== 'head') old.geometry.dispose(); old.parent.remove(old); }
+      if (old) {
+        if (name !== 'head') old.geometry.dispose();
+        if (old instanceof THREE.SkinnedMesh) old.skeleton.dispose();   // frees its bone texture
+        old.parent?.remove(old);
+      }
       const isArm = name === 'leftArm' || name === 'rightArm';
       const jointed = isArm && m.elbows;
       const geo = name === 'head' ? new THREE.BufferGeometry()
@@ -248,15 +268,22 @@ export class Avatar {
       this.groups[name].add(mesh);
     }
     this.setFace({ eyeR: false, eyeL: false, mouth: 0 });
+    this.applyCheap(settings);
+  }
+
+  /** Settings that don't need new geometry: material, legs, scale. */
+  applyCheap(settings) {
+    this.settings = settings;
     this.applyMaterial(settings);
-    this.groups.rightLeg.visible = this.groups.leftLeg.visible = m.showLegs;
-    this.root.scale.setScalar(m.scale);
+    this.groups.rightLeg.visible = this.groups.leftLeg.visible = settings.model.showLegs;
+    this.root.scale.setScalar(settings.model.scale);
   }
 
   applyMaterial(settings) {
     const m = settings.model;
-    this.material.roughness = m.roughness;
-    const mat = m.shading === 'unlit' ? this.unlitMaterial : this.material;
+    const unlit = m.shading === 'unlit';
+    if (!unlit) this.material.roughness = m.roughness;   // the unlit material has no roughness
+    const mat = unlit ? this.unlitMaterial : this.material;
     for (const mesh of Object.values(this.meshes)) mesh.material = mat;
   }
 
@@ -266,22 +293,51 @@ export class Avatar {
   // Built on first use and cached, so switching is instant.
 
   invalidateFaces() {
-    for (const geo of this.faceCache.values()) geo.dispose();
+    const current = this.meshes.head?.geometry;
+    for (const geo of this.faceCache.values()) if (geo !== current) geo.dispose();
     this.faceCache.clear();
+    if (current && current.attributes.position) this._stale = current;   // disposed once replaced
     this.faceKey = null;
+    this.warmFaces();
   }
 
-  setFace(state) {
-    const key = `${+!!state.eyeR}${+!!state.eyeL}${state.mouth | 0}`;
-    if (key === this.faceKey || !this.meshes.head) return;
+  /**
+   * Build the other expression heads in idle moments, so the first blink or the first
+   * word doesn't stall a frame while its head geometry is built.
+   */
+  warmFaces() {
+    clearTimeout(this._warmT);
+    const idle = globalThis.requestIdleCallback ?? ((fn) => setTimeout(fn, 50));
+    const keys = [];
+    for (const eyeR of [false, true]) for (const eyeL of [false, true]) for (const mouth of [0, 1, 2]) keys.push({ eyeR, eyeL, mouth });
+    const step = () => {
+      if (!this.skin || !this.headDef) return;
+      const next = keys.find((st) => !this.faceCache.has(faceKeyOf(st)));
+      if (!next) return;
+      this.faceGeometry(next);
+      this._warmT = setTimeout(() => idle(step), 0);
+    };
+    this._warmT = setTimeout(() => idle(step), 200);
+  }
+
+  /** Head geometry for an expression state (cached). */
+  faceGeometry(state) {
+    const key = faceKeyOf(state);
     let geo = this.faceCache.get(key);
     if (!geo) {
       const data = composeState(this.skin, this.settings, state);
       geo = buildPart(this.headDef, { ...this.skin, data }, this.opts);
       this.faceCache.set(key, geo);
     }
-    this.meshes.head.geometry = geo;
+    return geo;
+  }
+
+  setFace(state) {
+    const key = faceKeyOf(state);
+    if (key === this.faceKey || !this.meshes.head) return;
+    this.meshes.head.geometry = this.faceGeometry(state);
     this.faceKey = key;
+    if (this._stale && this._stale !== this.meshes.head.geometry) { this._stale.dispose(); this._stale = null; }
   }
 
   /** pose: { headYaw, headPitch, headRoll, lean, blinkL, blinkR, mouthLevel, talk, t, arms, torso } */

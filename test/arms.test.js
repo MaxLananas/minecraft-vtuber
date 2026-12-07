@@ -206,3 +206,32 @@ test('NaN landmarks never produce NaN rotations', () => {
     assert.ok(f.arms[side].qe.toArray().every(Number.isFinite), `${side} qe`);
   }
 });
+
+test('torso: an edge-on shoulder line counts as not seen (no stale target)', () => {
+  const s = settings({ tracking: { mirror: false } });
+  const f = new ArmFilter();
+  feed(f, s, 40, (i, t) => {
+    const b = bodySample({ seq: i, t });
+    b.world[11] = { ...b.world[11], z: 0.1 };
+    b.world[12] = { ...b.world[12], z: -0.1 };
+    return b;
+  });
+  assert.ok(f.torso.w > 0.9);
+  // Now side-on to the camera: the shoulders overlap in x.
+  feed(f, s, 60, (i, t) => {
+    const b = bodySample({ seq: 100 + i, t: 2 + t });
+    b.world[11] = { ...b.world[11], x: 0.01, z: 0.17 };
+    b.world[12] = { ...b.world[12], x: -0.01, z: -0.17 };
+    return b;
+  });
+  assert.equal(f.torso.seen, false);
+  assert.ok(f.torso.w < 0.1, `body eased back (w ${f.torso.w})`);
+});
+
+test('reset() clears the diagnostic counters and filtered landmarks', () => {
+  const f = new ArmFilter();
+  f.stats.rejectedBones = 3; f.stats.rejectedSwings = 2; f.fw = [{ x: 1 }];
+  f.reset();
+  assert.deepEqual(f.stats, { rejectedBones: 0, rejectedSwings: 0 });
+  assert.equal(f.filtered(0), undefined);
+});

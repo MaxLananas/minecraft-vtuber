@@ -38,7 +38,7 @@ export const DEFAULTS = () => ({
     showLegs: true,
     scale: 1.0,
     elbows: true,            // bendable arms
-    elbowRow: 5,             // arm pixel row (0 = shoulder top) that stretches at the elbow
+    elbowRow: 5,             // arm pixel row, counted from the shoulder top (1..10), that stretches at the elbow
   },
   face: {
     patches: null,           // { neutral, blink, mouthQuiet, mouthLoud }: 64 entries of null | '#rrggbb'
@@ -135,6 +135,8 @@ export const DEFAULTS = () => ({
   },
 });
 
+/** The complete settings object (shape of DEFAULTS()). @typedef {ReturnType<typeof DEFAULTS>} Settings */
+
 // ---------------------------------------------------------------------------------
 // Validation schema. Shapes and types come from DEFAULTS; this adds ranges and choices.
 //   range(min, max[, int])  number, clamped (and rounded when int)
@@ -171,9 +173,11 @@ const LIGHT_SPEC = {
   castShadow: 'bool', range: range(0, 200), enabled: 'bool',
 };
 const LIGHT_DEFAULT = { name: 'Light', type: 'directional', color: '#ffffff', intensity: 1, x: 20, y: 30, z: 30, castShadow: false, range: 0, enabled: true };
+/** Most lights a scene keeps (each shadow-casting light costs a shadow-map render per frame). */
+export const MAX_LIGHTS = 16;
 function cleanLights(v, def) {
   if (!Array.isArray(v)) return def;
-  return v.slice(0, 16).filter((l) => l && typeof l === 'object').map((l) => sanitize(l, LIGHT_DEFAULT, LIGHT_SPEC));
+  return v.slice(0, MAX_LIGHTS).filter((l) => l && typeof l === 'object').map((l) => sanitize(l, LIGHT_DEFAULT, LIGHT_SPEC));
 }
 function cleanNeutral(v) {
   const def = DEFAULT_NEUTRAL();
@@ -257,7 +261,9 @@ export function sanitize(saved, def, spec) {
     if (spec?.str) return saved.slice(0, spec.str);
     return saved;
   }
-  if (def === null) return saved ?? null;
+  // A null default needs a cleaning function in SCHEMA (see the test that checks this);
+  // without one, nothing unchecked gets through.
+  if (def === null) return null;
   return def;
 }
 
@@ -296,15 +302,17 @@ export function loadSettings(storage = globalThis.localStorage) {
   return DEFAULTS();
 }
 
-let saveTimer = 0;
+// One pending debounced save per storage (tests and tools may save to several).
+/** @type {Map<any, ReturnType<typeof setTimeout>>} */
+const saveTimers = new Map();
+/** Save after 300 ms of quiet (slider drags save once at the end). */
 export function saveSettings(s, storage = globalThis.localStorage) {
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => saveSettingsNow(s, storage), 300);
+  clearTimeout(saveTimers.get(storage));
+  saveTimers.set(storage, setTimeout(() => saveSettingsNow(s, storage), 300));
 }
+/** Save at once (cancels a pending debounced save to the same storage). Returns success. */
 export function saveSettingsNow(s, storage = globalThis.localStorage) {
-  clearTimeout(saveTimer);
+  clearTimeout(saveTimers.get(storage));
+  saveTimers.delete(storage);
   try { storage?.setItem(SETTINGS_KEY, JSON.stringify(s)); return true; } catch (e) { console.warn('Could not save settings', e); return false; }
 }
-
-/** Kept for older callers: same as sanitizeSettings. */
-export const mergeImported = sanitizeSettings;

@@ -75,3 +75,13 @@ test('knuckleLine: index minus pinky knuckle, null when degenerate', () => {
   assert.equal(knuckleLine(null), null);
   assert.equal(knuckleLine({ world: null }), null);
 });
+
+test('no body wrists and no labels: the side of the picture decides (not input order)', () => {
+  const at = (x) => Array.from({ length: 21 }, () => ({ x, y: 0.5, z: 0 }));
+  const world = Array.from({ length: 21 }, (_, i) => ({ x: i * 0.01, y: 0, z: 0 }));
+  // Hand on the image right first: that's the subject's left hand.
+  const res = { landmarks: [at(0.2), at(0.8)], worldLandmarks: [world, world], handedness: [[], []] };
+  const out = assignHands(res, null);
+  assert.equal(out.left.image[0].x, 0.8);
+  assert.equal(out.right.image[0].x, 0.2);
+});

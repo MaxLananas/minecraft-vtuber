@@ -35,7 +35,7 @@ const video = process.argv[2];
 const SHOTS = process.env.SHOTS;
 const results = [];
 const check = (name, ok, detail = '') => { results.push({ name, ok, detail }); console.log(`${ok ? 'ok  ' : 'FAIL'}  ${name}${detail ? `  (${detail})` : ''}`); };
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
 
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcvt-smoke-'));
 const app = createApp({ root: ROOT, dataDir, port: 0, log: { warn() {}, error() {} } });
@@ -68,6 +68,11 @@ async function open(url, label) {
   });
   page.on('requestfailed', (r) => { if (!/storage\.googleapis|unpkg|mc-heads|minotar/.test(r.url())) page.problems.push(`[${label}] request failed: ${r.url()} ${r.failure()?.errorText}`); });
   page.on('response', (r) => { if (r.status() >= 400) page.problems.push(`[${label}] HTTP ${r.status()}: ${r.url()}`); });
+  // Anything the Content-Security-Policy blocks is a problem too (it would silently break a feature).
+  await page.exposeFunction('__cspViolation', (d) => page.problems.push(`[${label}] CSP blocked ${d}`));
+  await page.evaluateOnNewDocument(() => {
+    document.addEventListener('securitypolicyviolation', (e) => window.__cspViolation(`${e.violatedDirective}: ${e.blockedURI}`));
+  });
   await page.goto(url, { waitUntil: 'load' });
   return page;
 }
@@ -141,10 +146,10 @@ try {
   const ctx = await control.evaluate(async () => {
     const r = window.app.stage.renderer;
     r.forceContextLoss();
-    await new Promise((res) => setTimeout(res, 300));
+    await new Promise((res) => { setTimeout(res, 300); });
     const lost = window.app.stage.contextLost;
     r.forceContextRestore();
-    await new Promise((res) => setTimeout(res, 800));
+    await new Promise((res) => { setTimeout(res, 800); });
     return { lost, restored: !window.app.stage.contextLost };
   });
   check('survives a WebGL context loss', ctx.lost && ctx.restored, JSON.stringify(ctx));
@@ -157,12 +162,65 @@ try {
   // Stop / start webcam quickly several times (race conditions).
   await control.evaluate(async () => {
     const a = window.app;
-    for (let i = 0; i < 4; i++) { a.startCamera(); await new Promise((r) => setTimeout(r, 30)); a.stopCamera(); }
+    for (let i = 0; i < 4; i++) { a.startCamera(); await new Promise((r) => { setTimeout(r, 30); }); a.stopCamera(); }
     await a.startCamera();
   });
   await sleep(1500);
   const camState = await control.evaluate(() => ({ running: window.app.tracker.running, live: window.app.tracker.stream?.getTracks().filter((t) => t.readyState === 'live').length }));
   check('rapid stop/start leaves exactly one live camera', camState.running && camState.live === 1, JSON.stringify(camState));
+
+  // ---------------------------------------------------------------- UI features
+  // Face editor: paint, undo, redo, Escape closes it.
+  const editor = await control.evaluate(async () => {
+    const a = window.app, e = a.editor;
+    e.toggle(true);
+    e.tab = 'neutral'; e.refresh();
+    const before = JSON.stringify(a.settings.face.patches.neutral);
+    e.color = '#123456'; e.snapshot(); e.apply(0, 'paint');
+    const painted = a.settings.face.patches.neutral[0];
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true }));
+    const undone = JSON.stringify(a.settings.face.patches.neutral) === before;
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'y', ctrlKey: true }));
+    const redone = a.settings.face.patches.neutral[0] === '#123456';
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    return { painted, undone, redone, closed: !e.open && e.el.style.display === 'none' };
+  });
+  check('face editor: paint, Ctrl+Z, Ctrl+Y, Esc', editor.painted === '#123456' && editor.undone && editor.redone && editor.closed, JSON.stringify(editor));
+
+  // Keyboard shortcuts: H hides the panels, ? shows the help.
+  const keys = await control.evaluate(() => {
+    const press = (key) => window.dispatchEvent(new KeyboardEvent('keydown', { key }));
+    press('h'); const hidden = document.body.classList.contains('hide-ui');
+    press('h'); const shown = !document.body.classList.contains('hide-ui');
+    press('?'); const help = /Shortcuts/.test(document.getElementById('toast').textContent);
+    return { hidden, shown, help };
+  });
+  check('keyboard shortcuts (H, ?)', keys.hidden && keys.shown && keys.help, JSON.stringify(keys));
+
+  // Slider drags: many rebuild requests in one frame build the model once; roughness
+  // and scale don't rebuild at all.
+  const rebuilds = await control.evaluate(async () => {
+    const a = window.app;
+    let n = 0;
+    const orig = a.avatar.build.bind(a.avatar);
+    a.avatar.build = (...args) => { n++; return orig(...args); };
+    for (let i = 0; i < 10; i++) a.scheduleRebuild();
+    await new Promise((r) => { requestAnimationFrame(() => requestAnimationFrame(r)); });
+    const coalesced = n;
+    a.settings.model.roughness = 0.3; a.avatar.applyCheap(a.settings);
+    a.avatar.build = orig;
+    return { coalesced, roughness: a.avatar.material.roughness, afterCheap: n };
+  });
+  check('rebuilds coalesced; cheap settings applied without rebuilding', rebuilds.coalesced === 1 && rebuilds.afterCheap === 1 && Math.abs(rebuilds.roughness - 0.3) < 1e-6, JSON.stringify(rebuilds));
+
+  // The skin is stored in IndexedDB and comes back after a reload.
+  const stored = await control.evaluate(async () => {
+    const { storedSkin, storeSkin } = await import('/src/skin.js');
+    await storeSkin(window.app.skin.dataURL);
+    const s = await storedSkin();
+    return { ok: !!s && s.dataURL === window.app.skin.dataURL, inLocalStorage: localStorage.getItem('mcvt.skin.v1') !== null };
+  });
+  check('skin kept in IndexedDB (not localStorage)', stored.ok && !stored.inLocalStorage, JSON.stringify(stored));
 
   const problems = [...control.problems, ...overlay.problems];
   check('no errors in either page', problems.length === 0, problems.slice(0, 8).join(' | '));

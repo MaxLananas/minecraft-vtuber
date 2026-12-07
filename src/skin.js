@@ -1,19 +1,36 @@
 // Skin loading: file upload, username lookup, legacy 64x32 conversion,
 // slim-arm detection, and a built-in placeholder skin.
 import { faceSpecs } from './model.js';
+import { idbGet, idbSet, idbDelete } from './idb.js';
 
 const SKIN_KEY = 'mcvt.skin.v1';
+// HD skins go up to 1024×1024 (16 texels per Minecraft pixel). Bigger ones would build
+// millions of voxels per expression and freeze the page.
+export const MAX_SKIN_WIDTH = 1024;
+const LOOKUP_TIMEOUT = 10000;
+
+/**
+ * Is w×h a usable skin size? Returns an error message, or '' when it is fine.
+ * 64×64 or 64×32, or an HD multiple of those, up to MAX_SKIN_WIDTH wide.
+ */
+export function skinSizeProblem(w, h) {
+  if (!(w >= 64) || !(h >= 32) || w % 64 !== 0 || (h !== w && h !== w / 2)) {
+    return `Not a Minecraft skin: expected 64×64 or 64×32 (or HD multiples), got ${w | 0}×${h | 0}`;
+  }
+  if (w > MAX_SKIN_WIDTH) return `That HD skin is too large (${w}×${h}): ${MAX_SKIN_WIDTH}×${MAX_SKIN_WIDTH} is the maximum`;
+  return '';
+}
 
 /** Result: { canvas, data (ImageData), scale (texels per MC pixel), slim, dataURL } */
 export function prepareSkin(img) {
   const w = img.naturalWidth || img.width;
   const h = img.naturalHeight || img.height;
-  if (w % 64 !== 0 || (h !== w && h !== w / 2)) {
-    throw new Error(`Not a Minecraft skin: expected 64×64 or 64×32 (or HD multiples), got ${w}×${h}`);
-  }
+  const problem = skinSizeProblem(w, h);
+  if (problem) throw new Error(problem);
   const canvas = document.createElement('canvas');
   canvas.width = w; canvas.height = w;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) throw new Error('Could not prepare the skin (no 2D canvas available)');
   ctx.clearRect(0, 0, w, w);
   ctx.drawImage(img, 0, 0);
   if (h === w / 2) convertLegacy(ctx, w);
@@ -56,12 +73,15 @@ function detectSlim(data, s) {
   return true;
 }
 
-export function loadImage(src) {
+/** @param {string} src @returns {Promise<HTMLImageElement>} */
+export function loadImage(src, timeout = 15000) {
   return new Promise((resolve, reject) => {
     const img = new Image();
+    const timer = setTimeout(() => { img.src = ''; reject(new Error('The image took too long to load')); }, timeout);
     img.crossOrigin = 'anonymous';
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error('Could not load image'));
+    img.decoding = 'async';
+    img.onload = () => { clearTimeout(timer); resolve(img); };
+    img.onerror = () => { clearTimeout(timer); reject(new Error('Could not load image (is it a PNG?)')); };
     img.src = src;
   });
 }
@@ -74,18 +94,45 @@ export async function skinFromFile(file) {
 export async function skinFromUsername(name) {
   name = name.trim();
   if (!/^[A-Za-z0-9_]{1,16}$/.test(name)) throw new Error('That is not a valid Minecraft username');
-  const res = await fetch(`https://mc-heads.net/skin/${encodeURIComponent(name)}`);
+  let res;
+  try {
+    res = await fetch(`https://mc-heads.net/skin/${encodeURIComponent(name)}`, { signal: AbortSignal.timeout(LOOKUP_TIMEOUT) });
+  } catch (e) {
+    throw new Error(e?.name === 'TimeoutError' ? 'The skin server did not answer. Try again later.' : 'Could not reach the skin server. Are you online?');
+  }
+  if (res.status === 404) throw new Error(`No Minecraft account called ${name}`);
   if (!res.ok) throw new Error(`Skin lookup failed (${res.status})`);
   const url = URL.createObjectURL(await res.blob());
   try { return prepareSkin(await loadImage(url)); } finally { URL.revokeObjectURL(url); }
 }
 
-export function storeSkin(dataURL) {
-  try { localStorage.setItem(SKIN_KEY, dataURL); } catch (e) { console.warn('Skin too large to remember', e); }
+// The skin is remembered in IndexedDB (no 5 MB limit, so HD skins fit too). Older
+// versions used localStorage: that copy is still read once and then moved over.
+const ls = {
+  get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); return true; } catch { return false; } },
+  del(k) { try { localStorage.removeItem(k); } catch { /* storage disabled */ } },
+};
+
+/** Remember the skin for next time. Resolves true when it was saved somewhere. */
+export async function storeSkin(dataURL) {
+  try { await idbSet(SKIN_KEY, dataURL); ls.del(SKIN_KEY); return true; }
+  catch (e) {
+    if (ls.set(SKIN_KEY, dataURL)) return true;
+    console.warn('Could not remember the skin', e);
+    return false;
+  }
 }
-export function clearStoredSkin() { localStorage.removeItem(SKIN_KEY); }
+export async function clearStoredSkin() {
+  ls.del(SKIN_KEY);
+  await idbDelete(SKIN_KEY).catch(() => {});
+}
 export async function storedSkin() {
-  const url = localStorage.getItem(SKIN_KEY);
+  let url = await idbGet(SKIN_KEY);
+  if (typeof url !== 'string') {
+    url = ls.get(SKIN_KEY);
+    if (url) storeSkin(url);   // migrate the old localStorage copy
+  }
   if (!url) return null;
   try { return prepareSkin(await loadImage(url)); } catch { return null; }
 }
@@ -95,7 +142,7 @@ export async function storedSkin() {
 export function defaultSkin() {
   const c = document.createElement('canvas');
   c.width = c.height = 64;
-  const ctx = c.getContext('2d');
+  const ctx = /** @type {CanvasRenderingContext2D} */ (c.getContext('2d'));
   const put = (x, y, col) => { if (col) { ctx.fillStyle = col; ctx.fillRect(x, y, 1, 1); } };
   const paint = (u, v, w, h, d, fn) => {
     for (const f of faceSpecs(w, h, d)) {

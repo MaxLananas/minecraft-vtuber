@@ -6,7 +6,7 @@
 export const FACE_STATES = [
   { id: 'neutral',    label: '😐 Normal',      help: 'Always applied. Change your default face here without editing the skin file.' },
   { id: 'blink',      label: '😑 Eyes closed', help: 'Shown when you blink. The left half of the grid is one eye and the right half is the other, so winks work.' },
-  { id: 'mouthQuiet', label: '🙂 Talking',     help: 'Shown while the microphone hears you talking.' },
+  { id: 'mouthQuiet', label: '🙂 Talking',     help: 'Shown while you talk (heard by the microphone or seen by face tracking, see Mouth source).' },
   { id: 'mouthLoud',  label: '😮 Loud',        help: 'Shown when you are loud. Leave it empty to reuse the Talking face.' },
 ];
 

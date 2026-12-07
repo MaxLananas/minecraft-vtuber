@@ -47,7 +47,10 @@ export function assignHands(result, pose, aspect = 4 / 3, { maxDist = 0.25, minV
         if (d > maxDist) continue;            // nowhere near this arm
         cost = d;
       } else {
-        cost = maxDist;                        // no body wrist to compare: rely on the label
+        // No body wrist to compare: rely on the label, and if there is none, on the side of
+        // the picture (the camera image isn't mirrored: the subject's left hand is on the right).
+        const x = h.image[HAND.wrist].x;
+        cost = maxDist + 0.01 * (side === 'left' ? 1 - x : x);
       }
       if (h.label && h.label !== side) cost += 0.12;
       pairs.push({ h, side, cost });
