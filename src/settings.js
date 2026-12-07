@@ -1,13 +1,29 @@
-// All user-adjustable settings, with defaults. Persisted to localStorage.
-const KEY = 'mcvt.settings.v1';
+// All user-adjustable settings, with defaults, validation and migration.
+// Persisted to localStorage and shared with OBS overlays through the server.
+//
+// Every value that enters the app (localStorage, the server, an imported file) goes
+// through sanitizeSettings(): wrong types fall back to the default, numbers are clamped
+// to the range the UI allows, unknown keys are dropped. A hand-edited or corrupted
+// settings file can't put a string where a number belongs.
+
+export const SETTINGS_KEY = 'mcvt.settings.v1';
+export const SETTINGS_VERSION = 2;
 
 export const DEFAULT_LIGHTS = () => [
-  { name: 'Key light', type: 'directional', color: '#fff1dc', intensity: 2.2, x: 25, y: 45, z: 40, castShadow: true, range: 0 },
-  { name: 'Fill light', type: 'directional', color: '#b9d4ff', intensity: 0.7, x: -35, y: 20, z: 25, castShadow: false, range: 0 },
-  { name: 'Rim light', type: 'directional', color: '#ffffff', intensity: 1.6, x: -10, y: 35, z: -45, castShadow: false, range: 0 },
+  { name: 'Key light', type: 'directional', color: '#fff1dc', intensity: 2.2, x: 25, y: 45, z: 40, castShadow: true, range: 0, enabled: true },
+  { name: 'Fill light', type: 'directional', color: '#b9d4ff', intensity: 0.7, x: -35, y: 20, z: 25, castShadow: false, range: 0, enabled: true },
+  { name: 'Rim light', type: 'directional', color: '#ffffff', intensity: 1.6, x: -10, y: 35, z: -45, castShadow: false, range: 0, enabled: true },
 ];
 
+export const DEFAULT_NEUTRAL = () => ({
+  yaw: 0, pitch: 0, roll: 0, x: 0, y: 0,
+  earL: 0.3, earR: 0.3,          // eye aspect ratio with the eyes open
+  blinkL: 0.12, blinkR: 0.12,    // blink score with the eyes open
+  torsoYaw: 0, torsoRoll: 0,     // shoulder line when sitting straight
+});
+
 export const DEFAULTS = () => ({
+  version: SETTINGS_VERSION,
   skin: {
     arms: 'auto',            // auto | classic | slim
     username: '',
@@ -30,8 +46,9 @@ export const DEFAULTS = () => ({
   },
   audio: {
     source: 'either',        // mic | face | either | both
-    faceQuiet: 0.15,         // jawOpen above this: talking face
-    faceLoud: 0.45,          // jawOpen above this: loud face
+    faceMetric: 'fused',     // fused (jaw + lip gap) | jaw
+    faceQuiet: 0.15,         // face mouth openness above this: talking face
+    faceLoud: 0.45,          // above this: loud face
     deviceId: '',
     gain: 0,                 // dB added to the mic level
     quietDb: -45,            // above this: talking face
@@ -42,12 +59,15 @@ export const DEFAULTS = () => ({
   },
   tracking: {
     mirror: true,
-    smoothing: 0.6,
+    smoothing: 0.7,          // jitter removal while still (1€ filter min cutoff)
+    responsiveness: 1.0,     // how quickly smoothing lets go on fast moves (1€ filter beta)
     headSensitivity: 1.0,
     pitchInvert: false,
     bodyFollow: 0.3,
     lean: 1.0,
-    blinkThreshold: 0.45,
+    blinkMethod: 'fused',    // fused (model + eye shape) | model | shape
+    blinkThreshold: 0.5,     // eye closure (0..1) that counts as closed
+    stabilizeBlink: true,    // when the head is turned, the hidden eye copies the visible one
     winks: false,
     showPreview: true,
     overlay: 'contours',     // mesh | contours | points | off
@@ -57,17 +77,21 @@ export const DEFAULTS = () => ({
     returnAfter: 0,          // seconds before drifting back to centre when the face is lost (0 = hold forever)
     deviceId: '',
     autoStart: false,
-    neutral: { yaw: 0, pitch: 0, roll: 0, x: 0, y: 0 },
+    neutral: DEFAULT_NEUTRAL(),
   },
   arms: {
     enabled: true,
     quality: 'lite',         // lite | full (more accurate, slower)
+    handTracker: false,      // precise hand rotation with MediaPipe Hand Landmarker (costs performance)
+    torso: true,             // turn and tilt the body with your shoulders
+    torsoAmount: 1.0,
     aim: 'wrist',            // without elbows: wrist | elbow, what the whole block arm points at
     depth: 0.6,              // how much forward/back reach to use (depth is the noisiest axis)
     handTwist: true,         // rotate the arm block with your hand
     twistAmount: 1.0,
     twistOffset: 0,          // degrees, fine-tunes which way the palm (inner arm face) points
-    smoothing: 0.55,
+    smoothing: 0.6,
+    responsiveness: 1.0,
     minVisibility: 0.6,      // below this an arm counts as out of view -> idle pose
   },
   obs: {
@@ -111,33 +135,176 @@ export const DEFAULTS = () => ({
   },
 });
 
-// Deep-merge saved values onto defaults so new settings appear after updates.
-function merge(base, saved) {
-  if (saved === null || typeof saved !== 'object' || Array.isArray(saved)) return saved ?? base;
-  const out = { ...base };
-  for (const k of Object.keys(saved)) {
-    const b = base?.[k];
-    out[k] = (b && typeof b === 'object' && !Array.isArray(b)) ? merge(b, saved[k]) : saved[k];
+// ---------------------------------------------------------------------------------
+// Validation schema. Shapes and types come from DEFAULTS; this adds ranges and choices.
+//   range(min, max[, int])  number, clamped (and rounded when int)
+//   enumOf(a, b, …)         one of these values
+//   'color'                 '#rrggbb'
+//   { str: n }              free text, at most n characters
+//   function(v, def)        custom validator: returns the clean value
+const range = (min, max, int = false) => ({ min, max, int });
+const enumOf = (...values) => ({ enum: values });
+const COLOR_RE = /^#[0-9a-f]{6}$/i;
+const finite = (v, def) => (typeof v === 'number' && Number.isFinite(v) ? v : def);
+
+function cleanPatch(p) {
+  if (!Array.isArray(p) || p.length !== 64) return null;
+  return p.map((c) => (typeof c === 'string' && COLOR_RE.test(c) ? c.toLowerCase() : null));
+}
+function cleanPatches(v) {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
+  const out = {};
+  for (const k of ['neutral', 'blink', 'mouthQuiet', 'mouthLoud']) out[k] = cleanPatch(v[k]) ?? Array(64).fill(null);
+  return out;
+}
+function cleanVec3(v, lim) {
+  return Array.isArray(v) && v.length === 3 && v.every((n) => typeof n === 'number' && Number.isFinite(n) && Math.abs(n) <= lim) ? [...v] : null;
+}
+function cleanCamera(v) {
+  if (!v || typeof v !== 'object') return null;
+  const pos = cleanVec3(v.pos, 5000), target = cleanVec3(v.target, 5000);
+  return pos && target ? { pos, target } : null;
+}
+const LIGHT_SPEC = {
+  name: { str: 60 }, type: enumOf('directional', 'point'), color: 'color',
+  intensity: range(0, 6), x: range(-100, 100), y: range(-20, 120), z: range(-100, 100),
+  castShadow: 'bool', range: range(0, 200), enabled: 'bool',
+};
+const LIGHT_DEFAULT = { name: 'Light', type: 'directional', color: '#ffffff', intensity: 1, x: 20, y: 30, z: 30, castShadow: false, range: 0, enabled: true };
+function cleanLights(v, def) {
+  if (!Array.isArray(v)) return def;
+  return v.slice(0, 16).filter((l) => l && typeof l === 'object').map((l) => sanitize(l, LIGHT_DEFAULT, LIGHT_SPEC));
+}
+function cleanNeutral(v) {
+  const def = DEFAULT_NEUTRAL();
+  const spec = {
+    yaw: range(-Math.PI, Math.PI), pitch: range(-Math.PI, Math.PI), roll: range(-Math.PI, Math.PI),
+    x: range(-200, 200), y: range(-200, 200),
+    earL: range(0.12, 0.8), earR: range(0.12, 0.8), blinkL: range(0, 0.45), blinkR: range(0, 0.45),
+    torsoYaw: range(-0.8, 0.8), torsoRoll: range(-0.5, 0.5),
+  };
+  return sanitize(v, def, spec);
+}
+
+export const SCHEMA = {
+  version: range(0, 1e6, true),
+  skin: { arms: enumOf('auto', 'classic', 'slim'), username: { str: 16 } },
+  model: {
+    voxelSize: range(0.3, 1), outerStyle: enumOf('voxel', 'flat'), outerThickness: range(0.25, 2),
+    shading: enumOf('lit', 'unlit'), roughness: range(0, 1), scale: range(0.3, 3), elbowRow: range(1, 10, true),
+  },
+  face: { patches: cleanPatches },
+  audio: {
+    source: enumOf('mic', 'face', 'either', 'both'), faceMetric: enumOf('fused', 'jaw'),
+    faceQuiet: range(0.02, 0.9), faceLoud: range(0.05, 1), deviceId: { str: 512 },
+    gain: range(-20, 30), quietDb: range(-90, -5), loudDb: range(-80, 0), holdMs: range(0, 500),
+  },
+  tracking: {
+    smoothing: range(0, 0.95), responsiveness: range(0, 3), headSensitivity: range(0.2, 2.5), bodyFollow: range(0, 0.8),
+    lean: range(0, 3), blinkMethod: enumOf('fused', 'model', 'shape'), blinkThreshold: range(0.15, 0.9),
+    overlay: enumOf('mesh', 'contours', 'points', 'off'), previewSize: enumOf('small', 'medium', 'large'),
+    maxSpeed: range(1, 20), returnAfter: range(0, 30), deviceId: { str: 512 }, neutral: cleanNeutral,
+  },
+  arms: {
+    quality: enumOf('lite', 'full'), torsoAmount: range(0, 1.5), aim: enumOf('wrist', 'elbow'), depth: range(0, 1.5),
+    twistAmount: range(0, 1.5), twistOffset: range(-180, 180), smoothing: range(0, 0.95), responsiveness: range(0, 3),
+    minVisibility: range(0.2, 0.95),
+  },
+  perf: {
+    cameraFps: enumOf(30, 60), cameraRes: enumOf('480p', '720p'), bodyEvery: enumOf(1, 2, 3),
+    renderScale: range(0.25, 1), maxFps: enumOf(0, 30, 60), shadowSize: enumOf(512, 1024, 2048, 4096),
+  },
+  animation: { breathing: range(0, 3), idleSway: range(0, 3), talkBob: range(0, 3), elbowBend: range(0, 120) },
+  lighting: {
+    exposure: range(0.2, 2.5), ambientColor: 'color', ambientIntensity: range(0, 3), skyColor: 'color', groundColor: 'color',
+    hemiIntensity: range(0, 3), lights: cleanLights,
+  },
+  scene: {
+    background: enumOf('color', 'image', 'transparent', 'green'), bgColor: 'color', bgUrl: { str: 4096 },
+    bgFit: enumOf('cover', 'contain', 'stretch', 'center', 'tile'), bgBlur: range(0, 30), bgDim: range(0, 0.9),
+    fov: range(10, 70), camera: cleanCamera,
+  },
+};
+
+const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+/** Clean `saved` against the default value `def` and the schema entry `spec`. */
+export function sanitize(saved, def, spec) {
+  if (typeof spec === 'function') return saved === undefined ? def : spec(saved, def);
+  if (isPlainObject(def)) {
+    const out = {};
+    const src = isPlainObject(saved) ? saved : {};
+    for (const k of Object.keys(def)) out[k] = sanitize(src[k], def[k], spec?.[k]);
+    return out;
   }
+  if (saved === undefined) return def;
+  if (spec?.enum) {
+    // Numbers may arrive as strings from <select> elements: accept "60" for 60.
+    const v = typeof spec.enum[0] === 'number' && typeof saved === 'string' && saved.trim() !== '' ? Number(saved) : saved;
+    return spec.enum.includes(v) ? v : def;
+  }
+  if (typeof def === 'number') {
+    let v = finite(typeof saved === 'string' && saved.trim() !== '' ? Number(saved) : saved, NaN);
+    if (!Number.isFinite(v)) return def;
+    if (spec && 'min' in spec) v = Math.min(spec.max, Math.max(spec.min, v));
+    if (spec?.int) v = Math.round(v);
+    return v;
+  }
+  if (typeof def === 'boolean') return typeof saved === 'boolean' ? saved : def;
+  if (typeof def === 'string') {
+    if (typeof saved !== 'string') return def;
+    if (spec === 'color') return COLOR_RE.test(saved) ? saved : def;
+    if (spec?.str) return saved.slice(0, spec.str);
+    return saved;
+  }
+  if (def === null) return saved ?? null;
+  return def;
+}
+
+/** Old settings → current shape. Runs before validation. */
+export function migrate(raw) {
+  if (!isPlainObject(raw)) return raw;
+  const out = structuredCloneSafe(raw);
+  const v = typeof out.version === 'number' ? out.version : 1;
+  if (v < 2 && isPlainObject(out.tracking)) {
+    // v2: the blink threshold now applies to a fused eye-closure value (model score +
+    // eye shape) instead of the raw model score. The old default (0.45) maps to 0.5.
+    if (out.tracking.blinkThreshold === 0.45) out.tracking.blinkThreshold = 0.5;
+    // Smoothing is now a 1€ filter; the old defaults map to the new ones.
+    if (out.tracking.smoothing === 0.6) out.tracking.smoothing = 0.7;
+  }
+  if (v < 2 && isPlainObject(out.arms) && out.arms.smoothing === 0.55) out.arms.smoothing = 0.6;
+  out.version = SETTINGS_VERSION;
   return out;
 }
 
-export function loadSettings() {
+function structuredCloneSafe(v) {
+  try { return structuredClone(v); } catch { return JSON.parse(JSON.stringify(v)); }
+}
+
+/** Saved / imported / received JSON → complete, valid settings. Never throws. */
+export function sanitizeSettings(raw) {
+  try { return sanitize(migrate(raw), DEFAULTS(), SCHEMA); }
+  catch (e) { console.warn('Settings were unreadable, using defaults', e); return DEFAULTS(); }
+}
+
+export function loadSettings(storage = globalThis.localStorage) {
   try {
-    const raw = localStorage.getItem(KEY);
-    if (raw) return merge(DEFAULTS(), JSON.parse(raw));
+    const raw = storage?.getItem(SETTINGS_KEY);
+    if (raw) return sanitizeSettings(JSON.parse(raw));
   } catch (e) { console.warn('Could not load settings', e); }
   return DEFAULTS();
 }
 
 let saveTimer = 0;
-export function saveSettings(s) {
+export function saveSettings(s, storage = globalThis.localStorage) {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    try { localStorage.setItem(KEY, JSON.stringify(s)); } catch (e) { console.warn(e); }
-  }, 300);
+  saveTimer = setTimeout(() => saveSettingsNow(s, storage), 300);
+}
+export function saveSettingsNow(s, storage = globalThis.localStorage) {
+  clearTimeout(saveTimer);
+  try { storage?.setItem(SETTINGS_KEY, JSON.stringify(s)); return true; } catch (e) { console.warn('Could not save settings', e); return false; }
 }
 
-export function mergeImported(json) {
-  return merge(DEFAULTS(), json);
-}
+/** Kept for older callers: same as sanitizeSettings. */
+export const mergeImported = sanitizeSettings;

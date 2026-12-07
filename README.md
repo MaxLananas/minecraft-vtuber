@@ -41,6 +41,7 @@ Webcam face and arm tracking that drives a 3D voxel model built from any Minecra
    curl -L -o models/face_landmarker.task https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task
    curl -L -o models/pose_landmarker_lite.task https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task
    curl -L -o models/pose_landmarker_full.task https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task
+   curl -L -o models/hand_landmarker.task https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task
    ```
    In Windows PowerShell, the default on Windows 10 and 11, type `curl.exe` instead of `curl`; there, `curl` runs a different command. Command Prompt, macOS and Linux use `curl` as shown.
 
@@ -70,7 +71,10 @@ Pull or download the new version, run `npm install` again, then restart. Your se
 - **Losing the face** (for example, turning too far): the model holds its last pose until tracking comes back, then turns smoothly back. One-frame tracking glitches are ignored, and *Max head turn speed* limits how fast the head can move. Set *Face lost: re-centre after* if you'd rather it drift back to centre after some seconds.
 - **Faces:** *Expressions → Open face editor* lets you paint the head's front for each state: **Normal**, **Eyes closed**, **Talking** and **Loud**. Painted squares replace the skin there, and empty squares show the skin. Starter faces are guessed from your skin, and the model shows the face you're editing while you paint.
 - **Mouth:** in *Mouth (mic + face)*, choose a *Mouth source*: mic only, face tracking only, **either** (mic or face can open it; the default) or **must agree** (it opens only when the mic hears you *and* your mouth is open, so background noise and keyboard clicks are ignored). If one input isn't available, for example your face leaves the frame, the other one is used. The meter shows a mic bar and a face bar, each with white and red marks for its *talking* and *loud* thresholds. Set the mic's talking mark just above your background noise.
-- **Blinks** come from the webcam. Turn on *Separate eyes (winks)* so each half of the *Eyes closed* face closes on its own.
+- **Blinks** come from the webcam. Turn on *Separate eyes (winks)* so each half of the *Eyes closed* face closes on its own. *Calibrate* with your eyes open so naturally narrow eyes don't read as half closed. When you turn your head, the eye facing away is hard to see and copies the visible one (*Turned head: hidden eye copies visible*).
+- **Smoothing vs. responsiveness:** *Smoothing (when still)* removes jitter while you hold still; *Responsiveness (fast moves)* decides how quickly smoothing lets go when you move fast. The same pair exists for the arms.
+- **Body turn:** with arm tracking on, the body turns and tilts with your shoulders (*Body turns & tilts with shoulders*); the head keeps facing where your face does.
+- **Precise hands:** *Precise hands (hand tracker)* adds MediaPipe's Hand Landmarker for the hand twist. It's much more accurate than the body model's rough hand points (on a test photo the body model put a wrist 16 cm off), but costs performance.
 - **Look:** *Model* has voxel size, outer-layer style and depth, and shading. *Lighting* has exposure, ambient and sky light, and add/remove lights with colour, intensity, position and shadows.
 - **Performance:** turn on *Performance → Show FPS counter* to see render FPS, tracking FPS, what your webcam actually delivers, and how many milliseconds the face and body trackers take. *Fast preset* applies the cheap options in one click. You can also ask for a 60 fps webcam, run arm tracking every 2nd or 3rd frame, lower the render resolution, cap the render FPS and set shadow quality. Keep the browser window visible while streaming, because browsers slow down hidden windows.
 - **Background:** *Scene & camera → Background → Image / video*. Upload any image (PNG, JPG, GIF, WebP) or a looping video, or paste an image URL. You can choose fill, fit, stretch, centre or tile, and add blur and darken. Dropping a file onto the page works too: skin-sized PNGs (64×64 or 64×32) load as the skin, and anything else becomes the background. The background is saved in the browser and included in exported settings files.
@@ -103,16 +107,48 @@ Set the background to **Green screen** (or an image), press **H** to hide the UI
 
 The webcam and mic turn back on automatically if they were on last time. Use *Save / load settings* to export everything to a file, including the skin and background.
 
+## How tracking works
+Per webcam frame (MediaPipe Face/Pose/Hand Landmarker, GPU with automatic CPU fallback):
+- **Head:** angles from the face transformation matrix → outlier rejection (a jump larger than any real head movement must persist 3 frames) → [1€ filter](https://gery.casiez.net/1euro/) at the frame's own timestamp, with a small speed deadband so measurement noise doesn't reopen the filter while you're still → per display frame: easing + turn-speed limit (smooth 60/144 fps from 30 fps tracking).
+- **Blinks:** the model's blink score *and* the measured eye shape (eye aspect ratio) are fused, relative to your calibrated open eyes, with two thresholds (hysteresis). On test photos the blink score alone missed a clear wink (0.49) that the eye shape showed plainly (0.10 vs 0.30 open).
+- **Mouth (face):** jaw opening fused with the measured lip gap, which registers the small openings of normal speech that the jaw score barely moves for.
+- **Arms:** each arm counts only when shoulder, elbow and wrist are confident *and* inside the picture (the model reports confident elbows outside the frame), confirmed over 2 frames. Frames where a bone suddenly changes length or the arm swings implausibly are rejected *before* filtering, so a glitch never drags the smoothing. Hands from the Hand Landmarker are matched to arms by position (the Left/Right label is only a tie-breaker).
+- **OBS overlay:** poses are buffered and played back slightly in the past, interpolated, so motion stays even when they arrive unevenly; the buffer adapts to the measured jitter (~20 ms on a local connection).
+
+Ideas borrowed from: XR Animator (1€ filter, separate face/pose/hand models, hand-label correction), Kalidokit (hidden-eye blink stabilisation), and the MediaPipe model cards.
+
+### Known limitations
+- **A big smile while looking down can read as a blink.** On a test photo of someone smiling at a laptop, every measurement (blink score 0.77, eye shape 0.05, squint, gaze) matched real closed eyes. Calibrating or raising *Blink threshold* helps somewhat; no setting separates the two reliably.
+- **Side profiles (beyond ~70°)** degrade the face model; the app holds the last good pose rather than following bad readings.
+- **Fingers** aren't animated (the Minecraft arm has no fingers); the hand only twists the arm.
+
+## Development
+```
+npm install
+npm run check          # lint + unit tests (node:test, no browser needed)
+npm run test:browser   # end-to-end in headless Chrome (needs puppeteer: npm i --no-save puppeteer)
+node test/browser/smoke.mjs path/to/webcam.y4m   # same, with a real face video as fake webcam
+```
+The unit tests cover the filters, blink/mouth measurements (with values measured on real photos), head and arm filtering (noise, glitches, NaN, lost tracking), hand assignment, settings validation, OBS pose interpolation and the server (malformed URLs, concurrent uploads, origin checks, WebSocket relay, port in use).
+
 ## Files
 - `src/model.js`: turns the skin into voxel geometry and rigs it. The head is rebuilt for each expression
 - `src/faces.js` / `src/editor.js`: expression faces and the pixel editor
 - `src/audio.js`: mic level and the mouth open/loud gate
-- `src/tracking.js`: webcam, MediaPipe Face Landmarker and Pose Landmarker, plus head-pose smoothing
-- `src/arms.js`: body landmarks to arm rotations (upper arm, elbow hinge, hand twist)
+- `src/tracking.js`: webcam and the MediaPipe Face, Pose and Hand Landmarkers (GPU/CPU fallback, recovery)
+- `src/filters.js`: 1€ filter, hysteresis, confirmation and other signal helpers
+- `src/face-metrics.js`: eye aspect ratio, lip gap, blink and mouth fusion
+- `src/head.js`: head pose, blinks and the face-lost behaviour
+- `src/hands.js`: matching Hand Landmarker hands to arms
+- `src/arms.js`: body landmarks to arm rotations (upper arm, elbow hinge, hand twist) and body turn
+- `src/settings.js` / `src/settings-io.js`: defaults, validation and migration of settings; export/import files
+- `src/remote.js`: the OBS overlay's buffered, interpolated pose playback
+- `src/hud.js`: status line, toasts, FPS counter and mouth meter
 - `src/skin.js`: skin loading, legacy conversion, slim detection and the built-in placeholder skin
 - `src/scene.js`: renderer, camera, background and lights
 - `src/background.js`: background image/video, stored in IndexedDB
 - `src/sync.js`: shared state and the live link between the control page and OBS overlays
 - `server.js`: local web server; stores shared state in `data/` and relays tracking to overlays over a WebSocket
 - `src/ui.js`: the settings panel
-- `models/*.task`: the face and body tracking models. They're not in git; if they're missing the app downloads them from Google
+- `test/`: unit tests and the headless-browser smoke test
+- `models/*.task`: the face, body and hand tracking models. They're not in git; if they're missing the app downloads them from Google

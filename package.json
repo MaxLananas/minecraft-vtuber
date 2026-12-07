@@ -4,7 +4,11 @@
   "description": "Webcam face tracking for a 3D Minecraft skin VTuber model",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node --test test/*.test.js",
+    "lint": "eslint .",
+    "check": "npm run lint && npm test",
+    "test:browser": "node test/browser/smoke.mjs"
   },
   "type": "commonjs",
   "dependencies": {
@@ -13,5 +17,12 @@
     "three": "^0.187.0",
     "ws": "^8.23.1"
   },
-  "private": true
+  "private": true,
+  "devDependencies": {
+    "eslint": "^9.39.5",
+    "globals": "^15.15.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
 }

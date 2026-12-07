@@ -42,6 +42,7 @@ export function buildGui(app) {
     'Microphone only': 'mic',
     'Face tracking only': 'face',
   }).name('Mouth source').onChange(save);
+  fMic.add(s.audio, 'faceMetric', { 'Jaw + lips (more sensitive)': 'fused', 'Jaw only': 'jaw' }).name('Face: mouth measure').onChange(save);
   app.micButton = fMic.add({ toggle: () => app.toggleMic() }, 'toggle').name('▶ Start microphone');
   app.micDeviceCtrl = fMic.add(s.audio, 'deviceId', { 'Default microphone': '' }).name('Microphone').onChange(() => { save(); if (app.mic.running) app.startMic(); });
   fMic.add(s.audio, 'gain', -20, 30, 0.5).name('Mic boost (dB)').onChange(save);
@@ -57,20 +58,23 @@ export function buildGui(app) {
   const camState = { toggle: () => app.toggleCamera() };
   app.camButton = fTrack.add(camState, 'toggle').name('▶ Start webcam');
   app.deviceCtrl = fTrack.add(s.tracking, 'deviceId', { 'Default camera': '' }).name('Camera').onChange(() => { save(); if (app.tracker.running) app.startCamera(); });
-  fTrack.add({ cal: () => app.calibrate() }, 'cal').name('🎯 Calibrate (look straight ahead)');
+  fTrack.add({ cal: () => app.calibrate() }, 'cal').name('🎯 Calibrate (sit straight, eyes open)');
   fTrack.add(s.tracking, 'showPreview').name('Show webcam preview').onChange(() => { app.applyScene(); save(); });
   fTrack.add(s.tracking, 'overlay', { 'Face outline': 'contours', 'Full mesh': 'mesh', 'Points': 'points', 'Off': 'off' }).name('Tracking overlay').onChange(save);
   fTrack.add(s.tracking, 'previewSize', { Small: 'small', Medium: 'medium', Large: 'large' }).name('Preview size').onChange(() => { app.applyScene(); save(); });
   fTrack.add(s.tracking, 'previewOnStream').name('Keep preview when UI hidden').onChange(() => { app.applyScene(); save(); });
   fTrack.add(s.tracking, 'mirror').name('Mirror (like a mirror)').onChange(save);
-  fTrack.add(s.tracking, 'smoothing', 0, 0.95, 0.01).name('Smoothing').onChange(save);
+  fTrack.add(s.tracking, 'smoothing', 0, 0.95, 0.01).name('Smoothing (when still)').onChange(save);
+  fTrack.add(s.tracking, 'responsiveness', 0, 3, 0.05).name('Responsiveness (fast moves)').onChange(save);
   fTrack.add(s.tracking, 'headSensitivity', 0.2, 2.5, 0.05).name('Head sensitivity').onChange(save);
   fTrack.add(s.tracking, 'maxSpeed', 1, 20, 0.5).name('Max head turn speed').onChange(save);
   fTrack.add(s.tracking, 'returnAfter', 0, 30, 0.5).name('Face lost: re-centre after (s, 0 = never)').onChange(save);
   fTrack.add(s.tracking, 'pitchInvert').name('Invert nod').onChange(save);
   fTrack.add(s.tracking, 'bodyFollow', 0, 0.8, 0.01).name('Body follows head').onChange(save);
   fTrack.add(s.tracking, 'lean', 0, 3, 0.05).name('Lean amount').onChange(save);
-  fTrack.add(s.tracking, 'blinkThreshold', 0.1, 0.9, 0.01).name('Blink threshold').onChange(save);
+  fTrack.add(s.tracking, 'blinkMethod', { 'Model + eye shape (best)': 'fused', 'Model only': 'model', 'Eye shape only': 'shape' }).name('Blink detection').onChange(save);
+  fTrack.add(s.tracking, 'blinkThreshold', 0.15, 0.9, 0.01).name('Blink threshold').onChange(save);
+  fTrack.add(s.tracking, 'stabilizeBlink').name('Turned head: hidden eye copies visible').onChange(save);
   fTrack.add(s.tracking, 'winks').name('Separate eyes (winks)').onChange(save);
 
   // ---- Arms
@@ -78,12 +82,16 @@ export function buildGui(app) {
   const reArms = () => { save(); app.applyArms(); };
   fArms.add(s.arms, 'enabled').name('Track arms').onChange(reArms);
   fArms.add(s.arms, 'quality', { 'Lite (fast)': 'lite', 'Full (more accurate)': 'full' }).name('Body tracker').onChange(reArms);
+  fArms.add(s.arms, 'handTracker').name('Precise hands (hand tracker, slower)').onChange(reArms);
+  fArms.add(s.arms, 'torso').name('Body turns & tilts with shoulders').onChange(save);
+  fArms.add(s.arms, 'torsoAmount', 0, 1.5, 0.05).name('Body turn amount').onChange(save);
   fArms.add(s.arms, 'aim', { 'Shoulder → wrist': 'wrist', 'Shoulder → elbow': 'elbow' }).name('No elbows: arm points at').onChange(save);
   fArms.add(s.arms, 'handTwist').name('Hand rotation twists arm').onChange(save);
   fArms.add(s.arms, 'twistAmount', 0, 1.5, 0.05).name('Twist amount').onChange(save);
   fArms.add(s.arms, 'twistOffset', -180, 180, 5).name('Hand twist offset (°)').onChange(save);
   fArms.add(s.arms, 'depth', 0, 1.5, 0.05).name('Forward/back reach').onChange(save);
-  fArms.add(s.arms, 'smoothing', 0, 0.95, 0.01).name('Arm smoothing').onChange(save);
+  fArms.add(s.arms, 'smoothing', 0, 0.95, 0.01).name('Arm smoothing (when still)').onChange(save);
+  fArms.add(s.arms, 'responsiveness', 0, 3, 0.05).name('Arm responsiveness (fast moves)').onChange(save);
   fArms.add(s.arms, 'minVisibility', 0.2, 0.95, 0.01).name('Visibility needed').onChange(save);
   fArms.close();
 

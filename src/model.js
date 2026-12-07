@@ -84,7 +84,8 @@ function buildPart(def, skin, opts) {
 
   // ---- Base layer: one voxel per surface cell, each face coloured by its own texture pixel.
   const cells = new Map();
-  let avg = [0, 0, 0], n = 0;
+  const avg = [0, 0, 0];
+  let n = 0;
   const [bu, bv] = def.uv.map((v) => v * s);
   for (const f of specs) {
     for (let j = 0; j < f.rows; j++) for (let i = 0; i < f.cols; i++) {
@@ -283,7 +284,7 @@ export class Avatar {
     this.faceKey = key;
   }
 
-  /** pose: { headYaw, headPitch, headRoll, lean, blinkL, blinkR, mouthLevel, talk, t } */
+  /** pose: { headYaw, headPitch, headRoll, lean, blinkL, blinkR, mouthLevel, talk, t, arms, torso } */
   update(pose, settings) {
     const g = this.groups, a = settings.animation, tr = settings.tracking;
     const t = pose.t;
@@ -291,12 +292,18 @@ export class Avatar {
     const breath = Math.sin(t * 1.6) * 0.18 * a.breathing;
     const talk = pose.talk || 0;
 
-    g.torso.rotation.set(0, pose.headYaw * follow, pose.lean + pose.headRoll * 0.15 * follow);
+    // Body turn/tilt: from the tracked shoulders when available, otherwise a share of
+    // the head's turn. The head is a child of the torso, so it gets the remainder and
+    // ends up facing exactly where the face does.
+    const tw = (settings.arms?.torso && pose.torso?.w) || 0, amt = settings.arms?.torsoAmount ?? 1;
+    const bodyYaw = pose.headYaw * follow * (1 - tw) + (pose.torso?.yaw ?? 0) * amt * tw;
+    const bodyRoll = pose.headRoll * 0.15 * follow * (1 - tw) + (pose.torso?.roll ?? 0) * amt * tw;
+    g.torso.rotation.set(0, bodyYaw, pose.lean + bodyRoll);
     g.torso.position.y = 12 + breath * 0.35;
     g.head.rotation.set(
       pose.headPitch + talk * (0.04 + Math.sin(t * 14) * 0.03) * a.talkBob,
-      pose.headYaw * (1 - follow),
-      pose.headRoll * (1 - 0.15 * follow),
+      pose.headYaw - bodyYaw,
+      pose.headRoll - bodyRoll,
       'YXZ',
     );
     const sway = a.idleSway;

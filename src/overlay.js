@@ -1,5 +1,5 @@
 // Draws the face-tracking result on top of the webcam preview.
-import { FaceLandmarker } from '@mediapipe/tasks-vision';
+import { FaceLandmarker, HandLandmarker } from '@mediapipe/tasks-vision';
 
 const F = FaceLandmarker;
 const FEATURES = [
@@ -60,6 +60,23 @@ export function drawBody(canvas, landmarks, { minVisibility, arms, mirror }) {
   for (const i of [11, 12, 13, 14, 15, 16]) {
     if (!ok(i)) continue;
     ctx.beginPath(); ctx.arc(landmarks[i].x * w, landmarks[i].y * h, lw * 3, 0, Math.PI * 2); ctx.fill();
+  }
+}
+
+/** Draw the precise hand tracker's result (green). hands: { left, right } from assignHands. */
+export function drawHands(canvas, hands) {
+  if (!hands || !canvas.width) return;
+  const ctx = canvas.getContext('2d'), w = canvas.width, h = canvas.height;
+  const lw = Math.max(1, w / 320);
+  ctx.lineCap = 'round';
+  for (const hand of [hands.left, hands.right]) {
+    const lm = hand?.image;
+    if (!lm) continue;
+    ctx.strokeStyle = 'rgba(110,230,140,0.95)';
+    ctx.lineWidth = lw * 1.6;
+    lines(ctx, lm, HandLandmarker.HAND_CONNECTIONS, w, h);
+    ctx.fillStyle = '#eaffef';
+    dots(ctx, lm, lm.map((_, i) => i), w, h, lw * 1.4);
   }
 }
 

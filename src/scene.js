@@ -10,7 +10,15 @@ export const CAMERA_PRESETS = {
 
 export class Stage {
   constructor(canvas) {
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, preserveDrawingBuffer: true });
+    // preserveDrawingBuffer stays off: nothing reads the canvas back, and keeping the
+    // buffer costs a copy every frame. (OBS Window Capture grabs the composited window.)
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: 'high-performance' });
+    // The GPU can drop the WebGL context (driver update/crash, GPU reset, too many tabs).
+    // preventDefault() asks the browser to give it back; three.js restores its state.
+    this.contextLost = false;
+    this.onContextChange = null;
+    canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); this.contextLost = true; this.onContextChange?.(true); });
+    canvas.addEventListener('webglcontextrestored', () => { this.contextLost = false; this._sig = null; this.onContextChange?.(false); });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.NeutralToneMapping;
@@ -117,6 +125,7 @@ export class Stage {
   }
 
   render() {
+    if (this.contextLost) return;
     this.controls.update();
     this.renderer.render(this.scene, this.camera);
   }
