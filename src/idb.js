@@ -3,6 +3,7 @@
 //
 // Every operation settles: errors, aborted transactions (e.g. disk quota exceeded) and
 // a database blocked by another tab all reject instead of leaving a promise hanging.
+import { T } from './i18n.js';
 
 const DB = 'mcvt', STORE = 'files', VERSION = 1;
 const OPEN_TIMEOUT = 5000;
@@ -10,10 +11,10 @@ const OPEN_TIMEOUT = 5000;
 /** @returns {Promise<IDBDatabase>} */
 function open() {
   return new Promise((resolve, reject) => {
-    if (typeof indexedDB === 'undefined') { reject(new Error('IndexedDB is not available')); return; }
+    if (typeof indexedDB === 'undefined') { reject(new Error(T('The browser storage (IndexedDB) is not available'))); return; }
     const req = indexedDB.open(DB, VERSION);
     let timedOut = false;
-    const timer = setTimeout(() => { timedOut = true; reject(new Error('IndexedDB did not open (another tab may be blocking it)')); }, OPEN_TIMEOUT);
+    const timer = setTimeout(() => { timedOut = true; reject(new Error(T('The browser storage (IndexedDB) did not open (another tab may be blocking it)'))); }, OPEN_TIMEOUT);
     req.onupgradeneeded = () => { if (!req.result.objectStoreNames.contains(STORE)) req.result.createObjectStore(STORE); };
     req.onsuccess = () => {
       clearTimeout(timer);
@@ -24,8 +25,8 @@ function open() {
       db.onversionchange = () => db.close();   // let a newer version of the app upgrade
       resolve(db);
     };
-    req.onerror = () => { clearTimeout(timer); reject(req.error ?? new Error('IndexedDB open failed')); };
-    req.onblocked = () => { clearTimeout(timer); reject(new Error('IndexedDB is blocked by another tab of this app')); };
+    req.onerror = () => { clearTimeout(timer); reject(req.error ?? new Error(T('The browser storage (IndexedDB) could not be opened'))); };
+    req.onblocked = () => { clearTimeout(timer); reject(new Error(T('The browser storage (IndexedDB) is blocked by another tab of this app'))); };
   });
 }
 
@@ -41,7 +42,7 @@ async function tx(mode, fn) {
     let t;
     try { t = db.transaction(STORE, mode); } catch (e) { db.close(); reject(e); return; }
     const req = fn(t.objectStore(STORE));
-    const fail = () => { reject(t.error ?? req?.error ?? new Error('IndexedDB transaction failed')); db.close(); };
+    const fail = () => { reject(t.error ?? req?.error ?? new Error(T('Saving in the browser storage (IndexedDB) failed'))); db.close(); };
     t.oncomplete = () => { resolve(req?.result); db.close(); };
     t.onerror = fail;
     t.onabort = fail;   // quota exceeded and friends abort without an error event on some browsers

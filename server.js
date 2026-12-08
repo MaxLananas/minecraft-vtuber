@@ -278,7 +278,7 @@ function createApp({ root = __dirname, dataDir = path.join(root, 'data'), port =
   }
 
   function handle(req, res) {
-    if (!allowedHost(req.headers.host, extraHosts)) return send(res, 421, 'Unknown host name. Open the app from http://localhost (or set ALLOWED_HOSTS).');
+    if (!allowedHost(req.headers.host, extraHosts)) return send(res, 421, 'Nom d’hôte inconnu. Ouvrez l’application depuis http://localhost (ou définissez ALLOWED_HOSTS).\nUnknown host name. Open the app from http://localhost (or set ALLOWED_HOSTS).');
     let urlPath = parsePath(req.url);
     if (urlPath === null) return send(res, 400, 'Bad request');
     // Writes only from our own pages (blocks other websites from changing your setup).
@@ -425,24 +425,24 @@ if (require.main === module) {
   const rawPort = process.env.PORT;
   const port = rawPort === undefined || rawPort === '' ? 8417 : Number(rawPort);
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
-    console.error(`\n  PORT must be a whole number from 0 to 65535, 0 = any free port (got "${rawPort}").\n`);
+    console.error(`\n  PORT doit être un nombre entier de 0 à 65535, 0 = n’importe quel port libre (reçu « ${rawPort} »).\n`);
     process.exit(1);
   }
   const host = process.env.HOST || '127.0.0.1';
   const allowedHosts = (process.env.ALLOWED_HOSTS || '').split(',');
   const app = createApp({ port, allowedHosts });
   app.listen(host).then((p) => {
-    console.log('\n  Minecraft VTuber running');
-    console.log(`    Control page (open in Chrome/Edge):  http://localhost:${p}`);
-    console.log(`    OBS Browser Source URL:              http://localhost:${p}/overlay`);
-    if (host !== '127.0.0.1' && host !== 'localhost') console.log(`    Listening on ${host}: other devices on your network can open it too.`);
-    console.log('  (Ctrl+C to stop)\n');
+    console.log('\n  Minecraft VTuber est lancé');
+    console.log(`    Page de contrôle (à ouvrir dans Chrome/Edge) :  http://localhost:${p}`);
+    console.log(`    Adresse de la source navigateur OBS :          http://localhost:${p}/overlay`);
+    if (host !== '127.0.0.1' && host !== 'localhost') console.log(`    À l’écoute sur ${host} : les autres appareils de votre réseau peuvent aussi l’ouvrir.`);
+    console.log('  (Ctrl+C pour arrêter)\n');
   }, (err) => {
     if (err.code === 'EADDRINUSE') {
-      console.error(`\n  Port ${port} is already in use: Minecraft VTuber is probably already running.`);
-      console.error(`  Open http://localhost:${port} in your browser, or close the other window first.`);
-      console.error(`  (To use another port: set PORT=8418 before starting.)\n`);
-    } else console.error(`\n  Could not start the server: ${err.message}\n`);
+      console.error(`\n  Le port ${port} est déjà utilisé : Minecraft VTuber tourne sans doute déjà.`);
+      console.error(`  Ouvrez http://localhost:${port} dans votre navigateur, ou fermez d’abord l’autre fenêtre.`);
+      console.error(`  (Pour un autre port : set PORT=8418 avant de lancer.)\n`);
+    } else console.error(`\n  Impossible de démarrer le serveur : ${err.message}\n`);
     process.exitCode = 1;
   });
   let stopping = false;

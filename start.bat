@@ -1,18 +1,20 @@
 @echo off
+rem Les accents des messages s'affichent correctement en UTF-8.
+chcp 65001 >nul
 cd /d "%~dp0"
-rem Installs or updates libraries (quick when nothing changed).
+rem Installe ou met à jour les bibliothèques (rapide si rien n'a changé).
 call npm install --no-audit --no-fund --loglevel=error
 if errorlevel 1 (
   echo.
-  echo npm install failed. Is Node.js installed? https://nodejs.org/
+  echo L'installation ^(npm install^) a échoué. Node.js est-il installé ? https://nodejs.org/
   pause
   exit /b 1
 )
 
-rem Open the control page in its own browser window that keeps running at full speed
-rem when it's covered, e.g. by a fullscreen game. Normally Windows tells the browser the
-rem window is hidden and the browser throttles or pauses it. These flags only take effect
-rem in a separate browser profile (data\browser), so it gets its own window and process.
+rem Ouvre la page de contrôle dans sa propre fenêtre de navigateur, qui continue à pleine
+rem vitesse même cachée (par exemple par un jeu en plein écran). Normalement Windows signale
+rem au navigateur que la fenêtre est masquée et le navigateur la ralentit ou la met en pause.
+rem Ces options ne marchent que dans un profil séparé (data\browser) : fenêtre et processus à part.
 set "URL=http://localhost:8417"
 set "BROWSER="
 if exist "%ProgramFiles%\Google\Chrome\Application\chrome.exe" set "BROWSER=%ProgramFiles%\Google\Chrome\Application\chrome.exe"

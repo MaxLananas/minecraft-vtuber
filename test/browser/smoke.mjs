@@ -57,16 +57,20 @@ const browser = await puppeteer.launch({
 });
 
 /** Open a page and record everything that went wrong on it. */
+// Outside hosts a sandbox may block: model downloads, skin lookups, and MediaPipe's own
+// usage logging (odml.pa.googleapis.com), which the app neither needs nor controls.
+const IGNORED_HOSTS = /storage\.googleapis|odml\.pa\.googleapis|unpkg|mc-heads|minotar/;
+
 async function open(url, label) {
   const page = await browser.newPage();
   page.problems = [];
   page.on('pageerror', (e) => page.problems.push(`[${label}] page error: ${e.message}`));
   page.on('console', (m) => {
     const t = m.text();
-    // MediaPipe logs its INFO lines through console.error.
-    if (m.type() === 'error' && !/WebGL|GPU stall|swiftshader|GroupMarkerNotSet|^INFO: /i.test(t)) page.problems.push(`[${label}] console.error: ${t}`);
+    // MediaPipe logs its INFO lines through console.error; failed loads of ignored hosts below are not ours.
+    if (m.type() === 'error' && !/WebGL|GPU stall|swiftshader|GroupMarkerNotSet|^INFO: /i.test(t) && !IGNORED_HOSTS.test(m.location()?.url ?? '')) page.problems.push(`[${label}] console.error: ${t}`);
   });
-  page.on('requestfailed', (r) => { if (!/storage\.googleapis|unpkg|mc-heads|minotar/.test(r.url())) page.problems.push(`[${label}] request failed: ${r.url()} ${r.failure()?.errorText}`); });
+  page.on('requestfailed', (r) => { if (!IGNORED_HOSTS.test(r.url())) page.problems.push(`[${label}] request failed: ${r.url()} ${r.failure()?.errorText}`); });
   page.on('response', (r) => { if (r.status() >= 400) page.problems.push(`[${label}] HTTP ${r.status()}: ${r.url()}`); });
   // Anything the Content-Security-Policy blocks is a problem too (it would silently break a feature).
   await page.exposeFunction('__cspViolation', (d) => page.problems.push(`[${label}] CSP blocked ${d}`));
@@ -192,10 +196,30 @@ try {
     const press = (key) => window.dispatchEvent(new KeyboardEvent('keydown', { key }));
     press('h'); const hidden = document.body.classList.contains('hide-ui');
     press('h'); const shown = !document.body.classList.contains('hide-ui');
-    press('?'); const help = /Shortcuts/.test(document.getElementById('toast').textContent);
+    press('?'); const help = /Raccourcis/.test(document.getElementById('toast').textContent);
     return { hidden, shown, help };
   });
   check('keyboard shortcuts (H, ?)', keys.hidden && keys.shown && keys.help, JSON.stringify(keys));
+
+  // Interface language: French by default (page, panel, status), English with ?lang=en.
+  const guiTexts = () => {
+    const g = window.app.gui;
+    return { title: g._title, folders: g.foldersRecursive().map((f) => f._title).join('|'), names: g.controllersRecursive().map((c) => c._name) };
+  };
+  const g = await control.evaluate(guiTexts);
+  const page = await control.evaluate(() => ({ lang: document.documentElement.lang, status: document.getElementById('status-text').textContent }));
+  const fr = {
+    ...page, title: g.title, folders: g.folders,
+    english: g.names.filter((n) => /\b(Show|Start|Stop|Upload|Open|Track|Camera|Smoothing|Lock|Remove)\b/.test(n)),
+  };
+  check('French interface by default', fr.lang === 'fr' && /masquer/.test(fr.title) && /Suivi du visage/.test(fr.folders) && /Éclairage/.test(fr.folders)
+    && !/^(Loading|Tracking|Ready)/.test(fr.status) && fr.english.length === 0, JSON.stringify(fr));
+  const en = await open(`${origin}/?lang=en`, 'english');
+  await en.waitForFunction(() => window.app?.gui, { timeout: 30000 });
+  const enInfo = { lang: await en.evaluate(() => document.documentElement.lang), folders: (await en.evaluate(guiTexts)).folders };
+  check('English interface with ?lang=en', enInfo.lang === 'en' && /Face tracking/.test(enInfo.folders) && /Lighting/.test(enInfo.folders), JSON.stringify(enInfo));
+  control.problems.push(...en.problems);
+  await en.close();
 
   // Slider drags: many rebuild requests in one frame build the model once; roughness
   // and scale don't rebuild at all.

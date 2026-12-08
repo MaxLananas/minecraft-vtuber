@@ -1,5 +1,6 @@
 // Skin loading: file upload, username lookup, legacy 64x32 conversion,
 // slim-arm detection, and a built-in placeholder skin.
+import { T } from './i18n.js';
 import { faceSpecs } from './model.js';
 import { idbGet, idbSet, idbDelete } from './idb.js';
 
@@ -15,9 +16,9 @@ const LOOKUP_TIMEOUT = 10000;
  */
 export function skinSizeProblem(w, h) {
   if (!(w >= 64) || !(h >= 32) || w % 64 !== 0 || (h !== w && h !== w / 2)) {
-    return `Not a Minecraft skin: expected 64×64 or 64×32 (or HD multiples), got ${w | 0}×${h | 0}`;
+    return T('Not a Minecraft skin: expected 64×64 or 64×32 (or HD multiples), got {w}×{h}', { w: w | 0, h: h | 0 });
   }
-  if (w > MAX_SKIN_WIDTH) return `That HD skin is too large (${w}×${h}): ${MAX_SKIN_WIDTH}×${MAX_SKIN_WIDTH} is the maximum`;
+  if (w > MAX_SKIN_WIDTH) return T('That HD skin is too large ({w}×{h}): {max}×{max} is the maximum', { w, h, max: MAX_SKIN_WIDTH });
   return '';
 }
 
@@ -30,7 +31,7 @@ export function prepareSkin(img) {
   const canvas = document.createElement('canvas');
   canvas.width = w; canvas.height = w;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  if (!ctx) throw new Error('Could not prepare the skin (no 2D canvas available)');
+  if (!ctx) throw new Error(T('Could not prepare the skin (no 2D canvas available)'));
   ctx.clearRect(0, 0, w, w);
   ctx.drawImage(img, 0, 0);
   if (h === w / 2) convertLegacy(ctx, w);
@@ -77,11 +78,11 @@ function detectSlim(data, s) {
 export function loadImage(src, timeout = 15000) {
   return new Promise((resolve, reject) => {
     const img = new Image();
-    const timer = setTimeout(() => { img.src = ''; reject(new Error('The image took too long to load')); }, timeout);
+    const timer = setTimeout(() => { img.src = ''; reject(new Error(T('The image took too long to load'))); }, timeout);
     img.crossOrigin = 'anonymous';
     img.decoding = 'async';
     img.onload = () => { clearTimeout(timer); resolve(img); };
-    img.onerror = () => { clearTimeout(timer); reject(new Error('Could not load image (is it a PNG?)')); };
+    img.onerror = () => { clearTimeout(timer); reject(new Error(T('Could not load image (is it a PNG?)'))); };
     img.src = src;
   });
 }
@@ -93,15 +94,15 @@ export async function skinFromFile(file) {
 
 export async function skinFromUsername(name) {
   name = name.trim();
-  if (!/^[A-Za-z0-9_]{1,16}$/.test(name)) throw new Error('That is not a valid Minecraft username');
+  if (!/^[A-Za-z0-9_]{1,16}$/.test(name)) throw new Error(T('That is not a valid Minecraft username'));
   let res;
   try {
     res = await fetch(`https://mc-heads.net/skin/${encodeURIComponent(name)}`, { signal: AbortSignal.timeout(LOOKUP_TIMEOUT) });
   } catch (e) {
-    throw new Error(e?.name === 'TimeoutError' ? 'The skin server did not answer. Try again later.' : 'Could not reach the skin server. Are you online?');
+    throw new Error(e?.name === 'TimeoutError' ? T('The skin server did not answer. Try again later.') : T('Could not reach the skin server. Are you online?'));
   }
-  if (res.status === 404) throw new Error(`No Minecraft account called ${name}`);
-  if (!res.ok) throw new Error(`Skin lookup failed (${res.status})`);
+  if (res.status === 404) throw new Error(T('No Minecraft account called {name}', { name }));
+  if (!res.ok) throw new Error(T('Skin lookup failed ({status})', { status: res.status }));
   const url = URL.createObjectURL(await res.blob());
   try { return prepareSkin(await loadImage(url)); } finally { URL.revokeObjectURL(url); }
 }

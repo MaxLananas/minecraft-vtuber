@@ -1,5 +1,6 @@
 // Talks to the local server: shared state (settings + skin), the shared background
 // file, and a WebSocket that streams live tracking from the control page to OBS overlays.
+import { T } from './i18n.js';
 
 const API_TIMEOUT = 8000;   // a hung server must not keep the page on "Loading…" forever
 const timeout = (ms) => (typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(ms) : undefined);
@@ -22,20 +23,20 @@ export async function fetchBackground() {
 
 /** Human explanation of an upload refusal. */
 export function uploadError(status) {
-  if (status === 413) return 'file too large (200 MB maximum)';
-  if (status === 415) return 'only images and videos can be used';
-  if (status === 409) return 'a newer background replaced it';
-  if (status === 403) return 'refused: open the page from http://localhost';
-  return `error ${status}`;
+  if (status === 413) return T('file too large (200 MB maximum)');
+  if (status === 415) return T('only images and videos can be used');
+  if (status === 409) return T('a newer background replaced it');
+  if (status === 403) return T('refused: open the page from http://localhost');
+  return T('error {status}', { status });
 }
 
 /** Share a background file with OBS overlays (through the server). */
 export async function uploadBackground(blob) {
   let r;
   try { r = await fetch('/api/background', { method: 'PUT', headers: { 'Content-Type': blob.type }, body: blob }); }
-  catch { throw new Error('the server is not reachable'); }
+  catch { throw new Error(T('the server is not reachable')); }
   if (r.status === 409) return;   // superseded by a newer upload: not a failure
-  if (!r.ok) throw new Error(`Server refused the background (${uploadError(r.status)})`);
+  if (!r.ok) throw new Error(T('Server refused the background ({reason})', { reason: uploadError(r.status) }));
 }
 
 /** Remove the shared background. Resolves false when the server couldn't be reached. */

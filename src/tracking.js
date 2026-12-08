@@ -7,6 +7,7 @@
 //  - timestamps passed to MediaPipe are strictly increasing (it rejects anything else)
 //  - camera start: concurrent starts can't leak a stream, a vanished device falls back
 //    to the default camera, a driver that never answers times out
+import { T } from './i18n.js';
 import { FaceLandmarker, PoseLandmarker, HandLandmarker, FilesetResolver } from '@mediapipe/tasks-vision';
 import * as THREE from 'three';
 import { faceMetrics, mouthOpenness } from './face-metrics.js';
@@ -158,7 +159,8 @@ export class Tracker {
     this.rebuilding[name] = true;
     const quality = this.poseQuality, handsOn = this.handsOn;
     this.cpuOnly[name] = true;
-    this.onIssue?.(`The ${name === 'face' ? 'face' : name === 'pose' ? 'body' : 'hand'} tracker crashed. Restarting it on the CPU…`);
+    this.onIssue?.(name === 'face' ? T('The face tracker crashed. Restarting it on the CPU…')
+      : name === 'pose' ? T('The body tracker crashed. Restarting it on the CPU…') : T('The hand tracker crashed. Restarting it on the CPU…'));
     try {
       this.closeTask(name);
       if (name === 'face') await this.init();
@@ -166,7 +168,9 @@ export class Tracker {
       else { this.handsOn = false; await this.setHands(handsOn); }
     } catch (e) {
       console.error(`Rebuilding the ${name} tracker failed`, e);
-      this.onIssue?.(`The ${name} tracker could not be restarted: ${errorMessage(e)}`);
+      const error = errorMessage(e);
+      this.onIssue?.(name === 'face' ? T('The face tracker could not be restarted: {error}', { error })
+        : name === 'pose' ? T('The body tracker could not be restarted: {error}', { error }) : T('The hand tracker could not be restarted: {error}', { error }));
     } finally {
       this.rebuilding[name] = false;
     }
@@ -203,7 +207,7 @@ export class Tracker {
       if (deviceId && (e.name === 'OverconstrainedError' || e.name === 'NotFoundError')) {
         stream = await withTimeout(navigator.mediaDevices.getUserMedia(constraints('')), CAMERA_TIMEOUT);
         usedId = '';
-        this.onIssue?.('The selected webcam was not found, so the default webcam is used.');
+        this.onIssue?.(T('The selected webcam was not found, so the default webcam is used.'));
       } else throw e;
     }
     if (token !== this.startToken) {   // stopped or restarted while we waited for permission
@@ -377,7 +381,7 @@ function withTimeout(promise, ms) {
     let done = false;
     const timer = setTimeout(() => {
       done = true;
-      const e = new Error(`no answer after ${ms / 1000} s`); e.name = 'TimeoutError';
+      const e = new Error(T('no answer after {s} s', { s: ms / 1000 })); e.name = 'TimeoutError';
       reject(e);
     }, ms);
     promise.then((stream) => {

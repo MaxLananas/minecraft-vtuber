@@ -1,6 +1,7 @@
 // Background image / video behind the 3D view. The file is kept in IndexedDB
 // (photos and videos are too big for localStorage) so it survives reloads.
 
+import { T } from './i18n.js';
 import { idbGet, idbSet, idbDelete } from './idb.js';
 
 const KEY = 'background';
@@ -53,7 +54,7 @@ export class Background {
     /** @type {null | ((message: string) => void)} called when the image/video can't be shown */
     this.onError = null;
     this.video.addEventListener('error', () => {
-      if (this.video.style.display !== 'none' && this.video.getAttribute('src')) this.onError?.('This video can\'t be played by the browser (try an MP4/H.264 or WebM file)');
+      if (this.video.style.display !== 'none' && this.video.getAttribute('src')) this.onError?.(T('This video can’t be played by the browser (try an MP4/H.264 or WebM file)'));
     });
   }
 
@@ -64,7 +65,7 @@ export class Background {
       const guessed = typeFromName(/** @type {any} */ (blob).name);
       if (guessed) blob = new Blob([blob], { type: guessed });
     }
-    if (!/^(image|video)\//.test(blob.type)) throw new Error('That file is not an image or video');
+    if (!/^(image|video)\//.test(blob.type)) throw new Error(T('That file is not an image or video'));
     if (store) await saveBackgroundFile(blob);
     this.blob = blob;
     if (this.url) URL.revokeObjectURL(this.url);

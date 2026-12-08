@@ -129,11 +129,14 @@ test('DEFAULTS returns fresh objects each time', () => {
 test('elbowRow label matches its range, light list capped at MAX_LIGHTS', async () => {
   const { readFile } = await import('node:fs/promises');
   const ui = await readFile(new URL('../src/ui.js', import.meta.url), 'utf8');
-  const m = ui.match(/'elbowRow',\s*(\d+),\s*(\d+)[^)]*\)\.name\('([^']+)'\)/);
+  const m = ui.match(/'elbowRow',\s*(\d+),\s*(\d+)[^)]*\)\.name\(T\('([^']+)'\)\)/);
   assert.ok(m, 'elbowRow control found');
   const min = Number(m[1]);
-  const said = m[3].match(/\((\d+) =/);
-  assert.ok(!said || Number(said[1]) >= min, `label "${m[3]}" mentions a value below the minimum ${min}`);
+  const { FR } = await import('../src/i18n-fr.js');
+  for (const label of [m[3], FR[m[3]] ?? '']) {
+    const said = label.match(/\((\d+) =/);
+    assert.ok(!said || Number(said[1]) >= min, `label "${label}" mentions a value below the minimum ${min}`);
+  }
   const { MAX_LIGHTS, sanitizeSettings } = await import('../src/settings.js');
   const many = Array.from({ length: MAX_LIGHTS + 5 }, (_, i) => ({ name: `L${i}`, type: 'point' }));
   assert.equal(sanitizeSettings({ lighting: { lights: many } }).lighting.lights.length, MAX_LIGHTS);

@@ -11,8 +11,8 @@ Légende : **[BUG]** comportement faux · **[ROB]** robustesse/erreurs · **[SÉ
 **[TEST]** couverture de test manquante · **[DOC]** documentation.
 Chaque point se lit « problème → ce qui a été fait ».
 
-Résultat final : `npm run check` = lint ✓, typecheck ✓ (0 erreur), **152/152 tests** ;
-test navigateur **21/21** (avec visage réel et CSP active).
+Résultat final : `npm run check` = lint ✓, typecheck ✓ (0 erreur), **160/160 tests** ;
+test navigateur **23/23** (avec visage réel et CSP active).
 
 ---
 
@@ -596,11 +596,55 @@ honnêtement :
   distingue ce cas des yeux fermés (score 0,77, forme de l'œil 0,05, regard, plissement).
   Ajouter une règle « sourire → pas de clignement » casserait les vrais clignements en
   souriant. C'est documenté dans le README. Un vrai correctif demanderait des données vidéo étiquetées.
-- **Interface en anglais.** Traduire ~250 chaînes (UI, aide, toasts, README) est un chantier à
-  part entière. `lang="en"` est donc exact tel quel.
 - **Inférence dans un Web Worker** (comme XR Animator). C'est une refonte du pipeline et de son
   horodatage. Le gain se mesure sur une vraie webcam, pas dans le sandbox (1,8 fps en CPU
   logiciel).
 - **Doigts.** Le bras Minecraft n'a pas de doigts : la main ne fait que tourner l'avant-bras.
 - **Palette HD** : `facePalette` échantillonne un texel par pixel Minecraft. C'est voulu, car
   l'éditeur peint par pixel Minecraft.
+
+## Suite : interface en français
+
+L'ancienne limite « Interface en anglais » est levée. L'application est désormais en
+français par défaut, et l'anglais reste disponible.
+
+- **Mécanisme** (`src/i18n.js`) :
+  - le texte anglais sert de clé (`T('…')`), et `src/i18n-fr.js` contient les 360 traductions ;
+  - les paramètres sont nommés (`{error}`, `{n}`…), donc l'ordre des mots est libre en français ;
+  - une traduction manquante retombe sur l'anglais : aucun libellé n'est jamais vide ;
+  - les espaces insécables avant `: ; ? ! »` sont ajoutées automatiquement.
+- **Choix de la langue** :
+  - menu *🌐 Langue / Language* en haut du panneau, qui enregistre les réglages puis recharge la page ;
+  - `?lang=en` ou `?lang=fr` force une langue sans changer le choix enregistré ;
+  - `<html lang>` suit la langue choisie (lecteurs d'écran, césure).
+- **Couverture** :
+  - le panneau : dossiers, contrôles et options des menus (les valeurs ne changent pas) ;
+  - les messages : ligne d'état, notifications, confirmations, erreurs (skins, webcam, micro,
+    arrière-plan, fichiers de réglages, stockage IndexedDB, serveur) ;
+  - l'éditeur de visages, avec ses `title` et `aria-label` ;
+  - la page statique : jauge, glisser-déposer, libellés d'accessibilité ;
+  - le compteur d'images/s : chiffres à virgule (`num()`) ;
+  - les noms des lumières par défaut ;
+  - la console du serveur, `start.bat` (avec `chcp 65001` pour les accents) et le README ;
+  - la page 421 est bilingue.
+- **Phrases entières plutôt qu'assemblées** :
+  - « Webcam introuvable », « Micro introuvable » ;
+  - « Le suivi du corps a planté » ;
+  - « Caméra enregistrée (non branchée) ».
+
+  L'ancien code construisait ces phrases (`${what} not found`), ce qui ne se traduit pas
+  (genre et accord en français).
+- **Sécurité** : les textes injectés dans le HTML de l'éditeur passent par `esc()`, même s'il
+  s'agit de nos propres traductions.
+- **Mise en page** :
+  - le panneau passe de 320 à 370 px en français, après vérification sur captures d'écran ;
+  - les libellés trop longs ont été raccourcis pour qu'aucun menu ne soit tronqué.
+- **Tests** : `test/i18n.test.js` (8 tests) échoue si :
+  - un texte affiché n'a pas de traduction ;
+  - une traduction n'est plus utilisée ;
+  - les `{paramètres}` diffèrent ;
+  - un `T()` reçoit autre chose qu'un littéral (marquer `i18n-dynamic` sinon) ;
+  - deux options d'un même menu se retrouvent avec le même libellé français.
+
+  Le test navigateur vérifie l'interface française par défaut et l'anglais avec `?lang=en`.
+

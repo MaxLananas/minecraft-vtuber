@@ -54,10 +54,10 @@ test('parseSettingsFile: export format, plain settings, and refusals', () => {
   assert.equal(r.skin, skin);
   assert.equal(r.background, null);
   assert.equal(parseSettingsFile(JSON.stringify(s)).settings.tracking.smoothing, 0.2, 'bare settings object');
-  assert.throws(() => parseSettingsFile('nope'), /not valid JSON/);
-  assert.throws(() => parseSettingsFile('[1,2]'), /does not contain settings/);
-  assert.throws(() => parseSettingsFile('{"hello": 1}'), /does not look like/);
-  assert.throws(() => parseSettingsFile(null), /too large/);
+  assert.throws(() => parseSettingsFile('nope'), /pas du JSON valide/);
+  assert.throws(() => parseSettingsFile('[1,2]'), /ne contient pas de réglages/);
+  assert.throws(() => parseSettingsFile('{"hello": 1}'), /ne ressemble pas/);
+  assert.throws(() => parseSettingsFile(null), /trop gros/);
 });
 
 test('parseSettingsFile: only image data URLs are accepted as skins/backgrounds', () => {

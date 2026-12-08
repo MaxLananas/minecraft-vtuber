@@ -84,12 +84,12 @@ test('frameTime: uses the capture time when plausible, always increasing', () =>
 
 test('skinSizeProblem', () => {
   for (const [w, h] of [[64, 64], [64, 32], [128, 128], [128, 64], [MAX_SKIN_WIDTH, MAX_SKIN_WIDTH]]) assert.equal(skinSizeProblem(w, h), '', `${w}x${h}`);
-  assert.match(skinSizeProblem(0, 0), /Not a Minecraft skin/, 'a 0×0 image (broken file) was accepted before');
-  assert.match(skinSizeProblem(32, 32), /Not a Minecraft skin/);
-  assert.match(skinSizeProblem(64, 48), /Not a Minecraft skin/);
-  assert.match(skinSizeProblem(100, 100), /Not a Minecraft skin/);
-  assert.match(skinSizeProblem(NaN, 64), /Not a Minecraft skin/);
-  assert.match(skinSizeProblem(2048, 2048), /too large/);
+  assert.match(skinSizeProblem(0, 0), /pas un skin Minecraft/, 'a 0×0 image (broken file) was accepted before');
+  assert.match(skinSizeProblem(32, 32), /pas un skin Minecraft/);
+  assert.match(skinSizeProblem(64, 48), /pas un skin Minecraft/);
+  assert.match(skinSizeProblem(100, 100), /pas un skin Minecraft/);
+  assert.match(skinSizeProblem(NaN, 64), /pas un skin Minecraft/);
+  assert.match(skinSizeProblem(2048, 2048), /trop grand/);
 });
 
 test('background URLs: only web, blob and data images/videos; CSS-escaped', () => {
@@ -109,8 +109,8 @@ test('smoothstep with equal edges is a step, not NaN', () => {
 });
 
 test('uploadError explains the common refusals', () => {
-  assert.match(uploadError(413), /too large/);
-  assert.match(uploadError(415), /images and videos/);
+  assert.match(uploadError(413), /trop gros/);
+  assert.match(uploadError(415), /images et les vidéos/);
   assert.match(uploadError(403), /localhost/);
   assert.match(uploadError(500), /500/);
 });

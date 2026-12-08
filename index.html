@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="en">
+<html lang="fr">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Webcam face and body tracking for a 3D Minecraft skin VTuber model, with an OBS overlay.">
+  <meta name="description" content="Suivi du visage et du corps par webcam pour un modèle VTuber 3D à partir d’un skin Minecraft, avec une source OBS.">
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#161922">
   <!-- Content Security Policy. The sha256 is the import map below: test/csp.test.js fails if they drift apart. -->
@@ -85,18 +85,18 @@
 </head>
 <body>
   <div id="bg"></div>
-  <noscript>Minecraft VTuber needs JavaScript. Turn it on for this page (it only runs on your own computer).</noscript>
+  <noscript>Minecraft VTuber a besoin de JavaScript : activez-le pour cette page (tout tourne sur votre ordinateur).<br>Minecraft VTuber needs JavaScript. Turn it on for this page (it only runs on your own computer).</noscript>
   <canvas id="stage" aria-label="3D view of your Minecraft avatar" role="img"></canvas>
-  <div id="status" class="hud" aria-label="Tracking status"><span class="dot" aria-hidden="true"></span><span id="status-text">Loading…</span></div>
+  <div id="status" class="hud" aria-label="Tracking status"><span class="dot" aria-hidden="true"></span><span id="status-text" data-i18n="Loading…">Loading…</span></div>
   <div id="mic" class="hud" aria-label="Mouth meter">
-    <div class="row"><span>👄 Mouth</span><span id="mic-state" aria-live="off">closed</span></div>
+    <div class="row"><span data-i18n="👄 Mouth">👄 Mouth</span><span id="mic-state" aria-live="off" data-i18n="closed">closed</span></div>
     <div class="meter" data-m="mic" title="Microphone level" role="meter" aria-label="Microphone level" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span aria-hidden="true">🎤</span><div class="bar"><div class="fill"></div><div class="tick quiet"></div><div class="tick loud"></div></div></div>
     <div class="meter" data-m="face" title="Mouth openness from face tracking" role="meter" aria-label="Mouth openness" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span aria-hidden="true">🙂</span><div class="bar"><div class="fill"></div><div class="tick quiet"></div><div class="tick loud"></div></div></div>
   </div>
-  <div id="preview" class="hud" aria-label="Webcam preview"><video id="video" playsinline muted disablepictureinpicture></video><canvas id="overlay" aria-hidden="true"></canvas><span class="tag" id="preview-tag">webcam</span></div>
+  <div id="preview" class="hud" aria-label="Webcam preview"><video id="video" playsinline muted disablepictureinpicture></video><canvas id="overlay" aria-hidden="true"></canvas><span class="tag" id="preview-tag" data-i18n="webcam">webcam</span></div>
   <div id="fps" class="hud"></div>
   <div id="toast" class="hud" role="status" aria-live="polite" aria-atomic="true"></div>
-  <div id="drop" class="hud" aria-hidden="true">Drop a skin PNG, a background image/video, or a settings file</div>
+  <div id="drop" class="hud" aria-hidden="true" data-i18n="Drop a skin PNG, a background image/video, or a settings file">Drop a skin PNG, a background image/video, or a settings file</div>
   <input id="file-skin" type="file" accept="image/png,image/*" hidden aria-label="Skin file">
   <input id="file-bg" type="file" accept="image/*,video/*" hidden aria-label="Background file">
   <input id="file-settings" type="file" accept="application/json,.json" hidden aria-label="Settings file">

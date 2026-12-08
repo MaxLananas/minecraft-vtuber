@@ -103,5 +103,5 @@ test('idb: values round-trip; an aborted transaction rejects instead of hanging'
   assert.equal(settled, 'QuotaExceededError');
   delete globalThis.indexedDB;
   assert.equal(await idbGet('k'), null, 'no IndexedDB at all: reads give null');
-  await assert.rejects(idbSet('k', 'v'), /not available/);
+  await assert.rejects(idbSet('k', 'v'), /n’est pas disponible/);
 });

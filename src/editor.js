@@ -1,6 +1,13 @@
 // Pixel editor for the expression faces (Normal / Eyes closed / Talking / Loud).
+import { T } from './i18n.js';
 import { FACE_STATES, emptyPatch, composeState, visibleFace, facePalette, autoPatches } from './faces.js';
 import { UndoStack } from './undo.js';
+
+/** Text made safe for HTML text and attribute values. */
+const esc = (text) => String(text).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+/** Translated tab name of a face state (FACE_STATES labels are dictionary keys). */
+const faceLabel = (state) => T(state.label);   // i18n-dynamic
 
 const CELL = 34;
 const STATE_FOR_TAB = {
@@ -37,34 +44,36 @@ export class FaceEditor {
     this.el.id = 'face-editor';
     this.el.className = 'hud';
     this.el.setAttribute('role', 'dialog');
-    this.el.setAttribute('aria-label', 'Face editor');
+    this.el.setAttribute('aria-label', T('Face editor'));
+    // Our own fixed texts only, escaped anyway so a translation with a quote can't break the markup.
+    const Te = (text) => esc(T(text));   // i18n-dynamic: every call below passes a literal
     this.el.innerHTML = `
-      <div class="fe-head"><b>Face editor</b><span class="fe-sub">paint each expression</span><button class="fe-x" title="Close (Esc)" aria-label="Close the face editor">✕</button></div>
-      <div class="fe-tabs" role="tablist">${FACE_STATES.map((s) => `<button role="tab" data-tab="${s.id}">${s.label}</button>`).join('')}</div>
+      <div class="fe-head"><b>${Te('Face editor')}</b><span class="fe-sub">${Te('paint each expression')}</span><button class="fe-x" title="${Te('Close (Esc)')}" aria-label="${Te('Close the face editor')}">✕</button></div>
+      <div class="fe-tabs" role="tablist">${FACE_STATES.map((s) => `<button role="tab" data-tab="${s.id}">${esc(faceLabel(s))}</button>`).join('')}</div>
       <p class="fe-help" aria-live="polite"></p>
       <div class="fe-canvas-wrap"><canvas width="${CELL * 8}" height="${CELL * 8}" tabindex="0" role="img"
-        aria-label="8 by 8 face pixels. Arrow keys move, Space or Enter paints, Delete goes back to the skin, P picks the colour."></canvas></div>
-      <div class="fe-tools" role="toolbar" aria-label="Tools">
-        <button data-tool="pencil" title="Paint (left click)">✏️ Paint</button>
-        <button data-tool="erase" title="Back to skin (right click)">🧽 Use skin</button>
-        <button data-tool="pick" title="Pick a colour (Alt + click)">💧 Pick</button>
-        <input type="color" class="fe-color" title="Paint colour" aria-label="Paint colour">
+        aria-label="${Te('8 by 8 face pixels. Arrow keys move, Space or Enter paints, Delete goes back to the skin, P picks the colour.')}"></canvas></div>
+      <div class="fe-tools" role="toolbar" aria-label="${Te('Tools')}">
+        <button data-tool="pencil" title="${Te('Paint (left click)')}">${Te('✏️ Paint')}</button>
+        <button data-tool="erase" title="${Te('Back to skin (right click)')}">${Te('🧽 Use skin')}</button>
+        <button data-tool="pick" title="${Te('Pick a colour (Alt + click)')}">${Te('💧 Pick')}</button>
+        <input type="color" class="fe-color" title="${Te('Paint colour')}" aria-label="${Te('Paint colour')}">
       </div>
-      <div class="fe-swatches" aria-label="Colours"></div>
+      <div class="fe-swatches" aria-label="${Te('Colours')}"></div>
       <div class="fe-row">
-        <button class="fe-undo" title="Undo (Ctrl+Z)" aria-label="Undo">↶ Undo</button>
-        <button class="fe-redo" title="Redo (Ctrl+Y or Ctrl+Shift+Z)" aria-label="Redo">↷ Redo</button>
-        <select class="fe-copy" aria-label="Copy another face into this one"><option value="">Copy from…</option></select>
+        <button class="fe-undo" title="${Te('Undo (Ctrl+Z)')}" aria-label="${Te('Undo')}">${Te('↶ Undo')}</button>
+        <button class="fe-redo" title="${Te('Redo (Ctrl+Y or Ctrl+Shift+Z)')}" aria-label="${Te('Redo')}">${Te('↷ Redo')}</button>
+        <select class="fe-copy" aria-label="${Te('Copy another face into this one')}"><option value="">${Te('Copy from…')}</option></select>
       </div>
       <div class="fe-row">
-        <label><input type="checkbox" class="fe-preview" checked> Show on model while editing</label>
-        <button class="fe-clear">Clear this face</button>
+        <label><input type="checkbox" class="fe-preview" checked> ${Te('Show on model while editing')}</label>
+        <button class="fe-clear">${Te('Clear this face')}</button>
       </div>
       <div class="fe-row">
         <span></span>
-        <button class="fe-auto" title="Guess eyes and mouth from the skin again">Auto-generate</button>
+        <button class="fe-auto" title="${Te('Guess eyes and mouth from the skin again')}">${Te('Auto-generate')}</button>
       </div>
-      <p class="fe-hint">Squares with a corner mark are painted for this face. Everything else comes from your skin.<br>Left click paints, right click goes back to the skin, Alt + click picks a colour. Ctrl+Z undoes.</p>`;
+      <p class="fe-hint">${Te('Squares with a corner mark are painted for this face. Everything else comes from your skin.')}<br>${Te('Left click paints, right click goes back to the skin, Alt + click picks a colour. Ctrl+Z undoes.')}</p>`;
     document.body.appendChild(this.el);
     this.canvas = /** @type {HTMLCanvasElement} */ (this.el.querySelector('canvas'));
     this.ctx = /** @type {CanvasRenderingContext2D} */ (this.canvas.getContext('2d'));
@@ -104,7 +113,7 @@ export class FaceEditor {
       this.changed();
     });
     this.q('.fe-auto').addEventListener('click', () => {
-      if (!this.app.settings.face.autoGenerated && !confirm('Replace all your painted faces with automatic ones? (Ctrl+Z undoes it.)')) return;
+      if (!this.app.settings.face.autoGenerated && !confirm(T('Replace all your painted faces with automatic ones? (Ctrl+Z undoes it.)'))) return;
       this.snapshot();
       this.app.regenerateFaces(true);
       this.refresh();
@@ -187,7 +196,7 @@ export class FaceEditor {
     if (prev === undefined) return;
     this.app.settings.face.patches = prev;
     this.changed();
-    this.app.toast('Undone');
+    this.app.toast(T('Undone'));
   }
 
   redo() {
@@ -212,7 +221,7 @@ export class FaceEditor {
     const s = this.app.skin.scale;
     const c = i % 8, r = i >> 3;
     const k = ((r * s) * img.width + c * s) * 4;
-    if (img.data[k + 3] < 16) { this.app.toast('That square is see-through: no colour to pick', true); return; }
+    if (img.data[k + 3] < 16) { this.app.toast(T('That square is see-through: no colour to pick'), true); return; }
     this.color = '#' + [0, 1, 2].map((o) => img.data[k + o].toString(16).padStart(2, '0')).join('');
     this.tool = 'pencil';
     this.refreshTools();
@@ -244,9 +253,9 @@ export class FaceEditor {
       b.classList.toggle('on', on);
       b.setAttribute('aria-selected', String(on));
     }
-    this.q('.fe-help').textContent = state.help;
+    this.q('.fe-help').textContent = T(state.help);   // i18n-dynamic: FACE_STATES texts are keys
     const copy = /** @type {HTMLSelectElement} */ (this.q('.fe-copy'));
-    copy.replaceChildren(new Option('Copy from…', ''), ...FACE_STATES.filter((s) => s.id !== this.tab).map((s) => new Option(s.label, s.id)));
+    copy.replaceChildren(new Option(T('Copy from…'), ''), ...FACE_STATES.filter((s) => s.id !== this.tab).map((s) => new Option(T(s.label), s.id)));   // i18n-dynamic
     this.refreshTools();
     this.refreshSwatches();
     this.refreshHistory();

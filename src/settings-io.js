@@ -1,5 +1,6 @@
 // Settings files: export everything (settings, skin, background) to one JSON file, and
 // read such a file back. Reading validates everything; nothing in the file is trusted.
+import { T } from './i18n.js';
 import { sanitizeSettings } from './settings.js';
 
 const MAX_FILE = 60e6;            // refuse absurd files before parsing them
@@ -38,14 +39,14 @@ export function download(blob, name) {
  * readable Error for files that aren't settings at all.
  */
 export function parseSettingsFile(text) {
-  if (typeof text !== 'string' || text.length > MAX_FILE) throw new Error('That file is too large to be a settings file');
+  if (typeof text !== 'string' || text.length > MAX_FILE) throw new Error(T('That file is too large to be a settings file'));
   let json;
-  try { json = JSON.parse(text); } catch { throw new Error('That file is not valid JSON'); }
-  if (!json || typeof json !== 'object' || Array.isArray(json)) throw new Error('That file does not contain settings');
+  try { json = JSON.parse(text); } catch { throw new Error(T('That file is not valid JSON')); }
+  if (!json || typeof json !== 'object' || Array.isArray(json)) throw new Error(T('That file does not contain settings'));
   const raw = json.settings ?? json;
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('That file does not contain settings');
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error(T('That file does not contain settings'));
   const known = ['model', 'tracking', 'audio', 'scene', 'lighting', 'arms', 'face', 'perf'];
-  if (!known.some((k) => k in raw)) throw new Error('That file does not look like Minecraft VTuber settings');
+  if (!known.some((k) => k in raw)) throw new Error(T('That file does not look like Minecraft VTuber settings'));
   return {
     settings: sanitizeSettings(raw),
     skin: typeof json.skin === 'string' && DATA_URL_IMAGE.test(json.skin) ? json.skin : null,
